@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { css } from '@emotion/react';
-import { Radio, Play, FileJson, History, Coins, PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight, Puzzle, Users, KeyRound, Server, Building2, CreditCard, Shield, Activity, Settings, Layers, Wallet } from 'lucide-react';
+import { Radio, Gauge, Play, FileJson, History, Coins, PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight, Puzzle, Users, KeyRound, Server, Building2, CreditCard, Shield, Activity, Settings, Layers, Wallet } from 'lucide-react';
 import { useTraceContext } from '../../context/TraceContext';
 import type { ViewType } from '../../lib/types';
 import { SidebarFailed } from './SidebarFailed';
@@ -12,6 +12,7 @@ import { extHash, extIdFromHash, useExtLayout, type ExtPanel } from '../../lib/e
 
 const ICONS: Partial<Record<ViewType, React.ReactNode>> = {
   streaming: <Radio size={18} />,
+  quality: <Gauge size={18} />,
   upload: <Play size={18} />,
   runs: <History size={18} />,
   usage: <Coins size={18} />,
@@ -69,7 +70,7 @@ export const Sidebar: React.FC = () => {
   const { actions, state } = useTraceContext();
   const active = tabForView(state.currentView);
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const { panels, first } = useExtLayout();
+  const { panels, first, landing } = useExtLayout();
   const openPanel = useOpenPanel();
   const [adminOpen, setAdminOpen] = useState(readAdminOpen);
   const viewPanels = panels.filter((p) => !p.group);
@@ -111,8 +112,8 @@ export const Sidebar: React.FC = () => {
 
   const views = (
     <div css={[navListStyle, first && panelsStyle]}>
-        {/* The ego page is the logo's: it is not listed a second time. */}
-        {TABS.filter((t) => t.view !== 'quality').map((t) => (
+        {/* The ego page is the logo's, unless the host has a landing panel: then the logo goes there and ego has its own entry. */}
+        {TABS.filter((t) => t.view !== 'quality' || landing).map((t) => (
           <button
             key={t.view}
             css={[navItemStyle, collapsed && collapsedItemStyle, active?.view === t.view && activeItemStyle]}
@@ -149,9 +150,13 @@ export const Sidebar: React.FC = () => {
   return (
     <nav css={[sidebarStyle, collapsed && collapsedStyle]}>
       <div css={[brandStyle, collapsed && collapsedBrandStyle]}>
-        <div css={brandLinkStyle} onClick={() => actions.setCurrentView('quality')} title="ego: scores, findings, corrections">
+        <div
+          css={brandLinkStyle}
+          onClick={() => (landing ? (location.hash = extHash(landing)) : actions.setCurrentView('quality'))}
+          title={landing ? 'Home' : 'ego: scores, findings, corrections'}
+        >
           <img src="/favicon.svg" alt="" css={brandMarkStyle} />
-          {!collapsed && <span css={[brandNameStyle, active?.view === 'quality' && brandActiveStyle]}>ego</span>}
+          {!collapsed && <span css={[brandNameStyle, (landing ? panelOnShow === landing : active?.view === 'quality') && brandActiveStyle]}>ego</span>}
         </div>
       </div>
 
