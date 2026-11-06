@@ -8,7 +8,7 @@ import { SidebarFlags } from './SidebarFlags';
 import { SidebarReview } from './SidebarReview';
 import { SidebarUsage } from './SidebarUsage';
 import { TABS, tabForView } from './routes';
-import { extHash, extIdFromHash, useExtPanels, type ExtPanel } from '../../lib/ext';
+import { extHash, extIdFromHash, useExtLayout, type ExtPanel } from '../../lib/ext';
 
 const ICONS: Partial<Record<ViewType, React.ReactNode>> = {
   streaming: <Radio size={18} />,
@@ -69,7 +69,7 @@ export const Sidebar: React.FC = () => {
   const { actions, state } = useTraceContext();
   const active = tabForView(state.currentView);
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const panels = useExtPanels();
+  const { panels, first } = useExtLayout();
   const openPanel = useOpenPanel();
   const [adminOpen, setAdminOpen] = useState(readAdminOpen);
   const viewPanels = panels.filter((p) => !p.group);
@@ -109,16 +109,8 @@ export const Sidebar: React.FC = () => {
     });
   };
 
-  return (
-    <nav css={[sidebarStyle, collapsed && collapsedStyle]}>
-      <div css={[brandStyle, collapsed && collapsedBrandStyle]}>
-        <div css={brandLinkStyle} onClick={() => actions.setCurrentView('quality')} title="ego: scores, findings, corrections">
-          <img src="/favicon.svg" alt="" css={brandMarkStyle} />
-          {!collapsed && <span css={[brandNameStyle, active?.view === 'quality' && brandActiveStyle]}>ego</span>}
-        </div>
-      </div>
-
-      <div css={navListStyle}>
+  const views = (
+    <div css={[navListStyle, first && panelsStyle]}>
         {/* The ego page is the logo's: it is not listed a second time. */}
         {TABS.filter((t) => t.view !== 'quality').map((t) => (
           <button
@@ -132,8 +124,10 @@ export const Sidebar: React.FC = () => {
           </button>
         ))}
       </div>
-
-      {viewPanels.length > 0 && <div css={[navListStyle, panelsStyle]}>{viewPanels.map(panelButton)}</div>}
+  );
+  const hostBlocks = (
+    <>
+      {viewPanels.length > 0 && <div css={first ? navListStyle : [navListStyle, panelsStyle]}>{viewPanels.map(panelButton)}</div>}
 
       {adminPanels.length > 0 && (
         <div css={[navListStyle, panelsStyle]}>
@@ -149,6 +143,19 @@ export const Sidebar: React.FC = () => {
           {adminShown && adminPanels.map(panelButton)}
         </div>
       )}
+    </>
+  );
+
+  return (
+    <nav css={[sidebarStyle, collapsed && collapsedStyle]}>
+      <div css={[brandStyle, collapsed && collapsedBrandStyle]}>
+        <div css={brandLinkStyle} onClick={() => actions.setCurrentView('quality')} title="ego: scores, findings, corrections">
+          <img src="/favicon.svg" alt="" css={brandMarkStyle} />
+          {!collapsed && <span css={[brandNameStyle, active?.view === 'quality' && brandActiveStyle]}>ego</span>}
+        </div>
+      </div>
+
+      {first ? <>{hostBlocks}{views}</> : <>{views}{hostBlocks}</>}
 
       <div css={flagsStyle}>
         <SidebarFlags collapsed={collapsed} />

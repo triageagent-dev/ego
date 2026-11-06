@@ -6,6 +6,8 @@ export interface Me {
   // false when the server runs without auth: no login to offer.
   authEnabled?: boolean;
   username?: string;
+  // How the page shows the person when the host that signed them in has a nicer name than the username.
+  name?: string;
   role?: string;
 }
 

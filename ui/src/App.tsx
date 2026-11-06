@@ -16,6 +16,7 @@ import { startConnectionMonitor } from './lib/connection';
 import { TABS, tabForView, viewForHash } from './components/shell/routes';
 import { AdminView } from './components/settings/AdminView';
 import { ExtView } from './components/ext/ExtView';
+import { extHash, loadLayout } from './lib/ext';
 import { SettingsView } from './components/settings/SettingsView';
 import { SessionExpiredBanner } from './components/SessionExpiredBanner';
 import { ArchiveBanner } from './components/ArchiveBanner';
@@ -39,6 +40,17 @@ function useShellNavigation() {
     fromHash();
     window.addEventListener('hashchange', fromHash);
     return () => window.removeEventListener('hashchange', fromHash);
+  }, []);
+
+  // An address that names no view opens the host's landing panel, when it has one, instead of ego's first page.
+  useEffect(() => {
+    let live = true;
+    loadLayout().then((l) => {
+      if (live && l.landing && location.hash.replace(/^#\/?/, '') === '') location.hash = extHash(l.landing);
+    });
+    return () => {
+      live = false;
+    };
   }, []);
 
   // Skip the first run: the hash read above has not been applied to currentView yet.

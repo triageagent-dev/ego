@@ -72,7 +72,9 @@ func testExtension(host **Host) *Extension {
 			{ID: "home", Label: "Home", Script: "home.js"},
 			{ID: "keys", Label: "Keys", Script: "keys.js", Group: "admin", Admin: true},
 		},
-		Assets: fstest.MapFS{"home.js": {Data: []byte("export default () => {}")}, "keys.js": {Data: []byte("export default () => {}")}},
+		Assets:  fstest.MapFS{"home.js": {Data: []byte("export default () => {}")}, "keys.js": {Data: []byte("export default () => {}")}},
+		Landing: "keys",
+		First:   true,
 	}
 }
 
@@ -142,6 +144,16 @@ func TestExtensionPanelsFollowTheRole(t *testing.T) {
 		}
 		return ids
 	}
+	// The landing panel is named only to a person who may see it.
+	landing := func(user string) any {
+		cookie := sessionOf(t, get(t, srv, "/login?as="+user))
+		var out map[string]any
+		must(t, json.NewDecoder(get(t, srv, "/api/ext/panels", cookie).Body).Decode(&out))
+		same(t, true, out["first"], "first")
+		return out["landing"]
+	}
+	same(t, "", landing("accounts:someone"), "landing for a viewer, who may not see it")
+	same(t, "keys", landing("accounts:boss"), "landing for an admin")
 	same(t, []string{"home"}, list("accounts:someone"), "a viewer's panels")
 	same(t, []string{"home", "keys"}, list("accounts:boss"), "an admin's panels")
 }
@@ -174,6 +186,7 @@ func TestExtensionChecks(t *testing.T) {
 		"ego's own path":       {Name: "x", Gated: http.NotFoundHandler(), GatedPaths: []string{"/api/ext/x"}},
 		"the assets path":      {Name: "x", Open: http.NotFoundHandler(), OpenPaths: []string{"/ext/x"}},
 		"scripts, no assets":   {Name: "x", Panels: []Panel{{ID: "a", Label: "A", Script: "a.js"}}},
+		"landing is no panel":  {Name: "x", Assets: assets, Landing: "b", Panels: []Panel{{ID: "a", Label: "A", Script: "a.js"}}},
 	}
 	for name, ext := range bad {
 		if ext.check() == nil {
@@ -213,4 +226,31 @@ func TestExtensionSessionStartAndEndAll(t *testing.T) {
 	req2.AddCookie(sessionOf(t, again.Result()))
 	_, _, ok = h.Session(req2)
 	same(t, true, ok, "a session started after")
+}
+
+// The host may name a signed-in person for the account chip; anyone it has no name for stays the username.
+func TestExtensionDisplayNameInAuthMe(t *testing.T) {
+	must(t, UseExtension(&Extension{Name: "t", Display: func(u string) string {
+		if u == "accounts:u1" {
+			return "Ann"
+		}
+		return ""
+	}}))
+	t.Cleanup(func() { _ = UseExtension(nil) })
+	h := authMeHandler(extSecret, nil, nil, nil, "")
+	me := func(user string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: mintSessionCookie(user, extSecret)})
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		var out map[string]any
+		must(t, json.NewDecoder(rec.Body).Decode(&out))
+		return out
+	}
+	a := me("accounts:u1")
+	same(t, "Ann", a["name"], "named person")
+	same(t, "accounts:u1", a["username"], "username kept")
+	if _, ok := me("accounts:u2")["name"]; ok {
+		t.Error("a person the host has no name for got one")
+	}
 }

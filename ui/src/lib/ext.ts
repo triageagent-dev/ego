@@ -23,28 +23,42 @@ export type ExtMount = (el: HTMLElement, ctx: ExtContext) => void | (() => void)
 
 const PANELS_URL = `${config.api.baseUrl}/api/ext/panels`;
 
-let cached: Promise<ExtPanel[]> | null = null;
+export interface ExtLayout {
+  panels: ExtPanel[];
+  // The panel opened when the address names no view; empty when there is none, or the person may not see it.
+  landing: string;
+  // The host's entries lead the sidebar, above ego's own views.
+  first: boolean;
+}
 
-/** The panels the signed-in person may see; none when the server has no extension or the call fails. */
-export function loadPanels(): Promise<ExtPanel[]> {
+const NONE: ExtLayout = { panels: [], landing: '', first: false };
+
+let cached: Promise<ExtLayout> | null = null;
+
+/** What the host added for the signed-in person; nothing when the server has no extension or the call fails. */
+export function loadLayout(): Promise<ExtLayout> {
   cached ??= fetch(PANELS_URL, { credentials: 'same-origin' })
-    .then((r) => (r.ok ? r.json() : { panels: [] }))
-    .then((b: { panels?: ExtPanel[] }) => b.panels ?? [])
-    .catch(() => []);
+    .then((r) => (r.ok ? r.json() : NONE))
+    .then((b: Partial<ExtLayout>) => ({ panels: b.panels ?? [], landing: b.landing ?? '', first: !!b.first }))
+    .catch(() => NONE);
   return cached;
 }
 
-export function useExtPanels(): ExtPanel[] {
-  const [panels, setPanels] = useState<ExtPanel[]>([]);
+export const loadPanels = (): Promise<ExtPanel[]> => loadLayout().then((l) => l.panels);
+
+export function useExtLayout(): ExtLayout {
+  const [layout, setLayout] = useState<ExtLayout>(NONE);
   useEffect(() => {
     let live = true;
-    loadPanels().then((p) => live && setPanels(p));
+    loadLayout().then((l) => live && setLayout(l));
     return () => {
       live = false;
     };
   }, []);
-  return panels;
+  return layout;
 }
+
+export const useExtPanels = (): ExtPanel[] => useExtLayout().panels;
 
 /** "#ext/keys" -> "keys". */
 export function extIdFromHash(hash: string): string | null {

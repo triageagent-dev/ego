@@ -26,6 +26,14 @@ type Extension struct {
 	// Panels are listed in the sidebar; Assets holds the scripts they name, served under /ext/.
 	Panels []Panel
 	Assets fs.FS
+	// Landing is the id of the panel a person lands on when they open the address with no view named, instead of
+	// ego's own first page. It is ignored for a person who may not see that panel.
+	Landing string
+	// Display names a signed-in person for the page's account chip, where the username (an id the host chose) would
+	// read badly. Empty keeps the username. Optional.
+	Display func(username string) string
+	// First puts the host's entries (and the Admin toggle) above ego's own views in the sidebar.
+	First bool
 	// Start runs once, after the stores are open and before the listeners start, with the handle the host keeps.
 	Start func(*Host) error
 }
@@ -174,6 +182,9 @@ func (e *Extension) check() error {
 			return fmt.Errorf("extension %q: panel %q script %q: %w", e.Name, p.ID, p.Script, err)
 		}
 	}
+	if e.Landing != "" && !seen[e.Landing] {
+		return fmt.Errorf("extension %q: landing panel %q is not a panel", e.Name, e.Landing)
+	}
 	for _, p := range append(slices.Clone(e.OpenPaths), e.GatedPaths...) {
 		if p == "/" || strings.HasPrefix(p, extAssetsPath) || strings.HasPrefix(p, "/api/ext/") {
 			return fmt.Errorf("extension %q: path %q belongs to ego", e.Name, p)
@@ -192,15 +203,19 @@ func (e *Extension) panelsHandler() http.HandlerFunc {
 		}
 		info := roleInfoOrOpen(r.Context())
 		out := make([]Panel, 0, len(e.Panels))
+		landing := ""
 		for _, p := range e.Panels {
 			if p.Admin && !info.IsAdmin {
 				continue
 			}
 			out = append(out, p)
+			if p.ID == e.Landing {
+				landing = p.ID
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"panels": out})
+		_ = json.NewEncoder(w).Encode(map[string]any{"panels": out, "landing": landing, "first": e.First})
 	}
 }
 

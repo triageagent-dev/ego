@@ -116,6 +116,11 @@ func authMeHandler(sessionSecret string, ghTokens *githubTokenValidator, revoked
 			return
 		}
 		resp := map[string]any{"authenticated": true, "username": id.Username}
+		if ext := currentExtension(); ext != nil && ext.Display != nil && id.Kind == tokenKindSession {
+			if name := ext.Display(id.Username); name != "" {
+				resp["name"] = name
+			}
+		}
 		if roleStore != nil {
 			info := roleForIdentity(r, roleStore, org, ghTokens, id)
 			if info.Unresolved {

@@ -53,7 +53,7 @@ export const AccountMenu: React.FC = () => {
     <div css={rootStyle} ref={rootRef}>
       <button css={triggerStyle} onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
         <User size={14} />
-        {signedIn && <span css={nameStyle}>{me?.username}</span>}
+        {signedIn && <span css={nameStyle}>{me?.name ?? me?.username}</span>}
         {pickedLabel && <span css={tenantBadgeStyle} title={`Showing tenant ${pickedLabel}`}>{pickedLabel}</span>}
         <ChevronDown size={13} />
       </button>

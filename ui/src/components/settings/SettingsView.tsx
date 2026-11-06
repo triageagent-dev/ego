@@ -136,7 +136,7 @@ export const SettingsView: React.FC = () => {
             <h2 css={sectionTitleStyle}>account</h2>
             <div css={lineStyle}>
               <span css={rowLabelStyle}>Signed in as</span>
-              <span css={rowValueStyle}>{me?.authenticated ? me.username : 'no sign-in on this server'}</span>
+              <span css={rowValueStyle}>{me?.authenticated ? (me.name ?? me.username) : 'no sign-in on this server'}</span>
             </div>
             {me?.authenticated && me.role && (
               <div css={lineStyle}>
