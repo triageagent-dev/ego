@@ -26,6 +26,8 @@ func main() {
 
 - `Host.StartSession(w, username)` signs a person in with the cookie ego's own login sets; `EndSession(w, r)` ends
   it and revokes the cookie. The username is what role bindings name (subject type `user`).
+- `Host.Session(r)` is the browser session a request carries and when it started, for a host that asks for a recent
+  sign-in before a sensitive change. `Host.EndAllSessions(username)` signs a person out everywhere.
 - `Host.Identity(r)` answers on open paths too. `Host.Access(r)` is the role ego resolved, on gated paths only;
   anywhere else it is no access.
 - `Host.Roles()` is the role store. A host that keeps its own member lists writes the bindings of its people there,

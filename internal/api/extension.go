@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // An Extension lets a program that embeds ego add to the server without a fork: pages that need no login (a sign-in,
@@ -71,12 +72,31 @@ func (h *Host) Identity(r *http.Request) (string, bool) {
 	if id, ok := identityFromContext(r.Context()); ok {
 		return id.Username, true
 	}
-	if c, err := r.Cookie(sessionCookieName); err == nil {
-		if t, ok := parseToken(c.Value, h.secret); ok && t.Kind == tokenKindSession && !h.revoked.revoked(t) {
-			return t.Username, true
-		}
+	username, _, ok := h.Session(r)
+	return username, ok
+}
+
+// Session is the browser session a request carries, and when it was started: a host that asks for a recent sign-in
+// before a sensitive change reads it here. An API token is not a session and answers false.
+func (h *Host) Session(r *http.Request) (username string, started time.Time, ok bool) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return "", time.Time{}, false
 	}
-	return "", false
+	t, valid := parseToken(c.Value, h.secret)
+	if !valid || t.Kind != tokenKindSession || h.revoked.revoked(t) {
+		return "", time.Time{}, false
+	}
+	return t.Username, time.Unix(t.IssuedAt, 0), true
+}
+
+// EndAllSessions signs username out everywhere: every session started up to now stops working, and a new sign-in
+// works.
+func (h *Host) EndAllSessions(username string) error {
+	if h.revoked == nil {
+		return nil
+	}
+	return h.revoked.RevokeSubject(username, time.Now())
 }
 
 // Access is a request's resolved access level on a gated path.

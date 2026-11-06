@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 const extSecret = "0123456789abcdef0123456789abcdef"
@@ -181,4 +182,35 @@ func TestExtensionChecks(t *testing.T) {
 	}
 	ok := &Extension{Name: "x", Assets: assets, Panels: []Panel{{ID: "a", Label: "A", Script: "a.js"}}}
 	must(t, ok.check())
+}
+
+// The session reports when it started, and ending every session of a person stops the ones they hold.
+func TestExtensionSessionStartAndEndAll(t *testing.T) {
+	revoked, err := newRevocations(nil)
+	must(t, err)
+	h := &Host{secret: extSecret, revoked: revoked}
+	rec := httptest.NewRecorder()
+	h.StartSession(rec, "accounts:u9")
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(sessionOf(t, rec.Result()))
+
+	name, started, ok := h.Session(req)
+	same(t, true, ok, "a fresh session")
+	same(t, "accounts:u9", name, "username")
+	if d := time.Since(started); d < 0 || d > 5*time.Second {
+		t.Errorf("started %v ago", d)
+	}
+
+	time.Sleep(1100 * time.Millisecond) // the cutoff is in whole seconds
+	must(t, h.EndAllSessions("accounts:u9"))
+	_, _, ok = h.Session(req)
+	same(t, false, ok, "the session after ending all")
+
+	time.Sleep(1100 * time.Millisecond)
+	again := httptest.NewRecorder()
+	h.StartSession(again, "accounts:u9")
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.AddCookie(sessionOf(t, again.Result()))
+	_, _, ok = h.Session(req2)
+	same(t, true, ok, "a session started after")
 }
