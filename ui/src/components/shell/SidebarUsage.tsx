@@ -70,10 +70,10 @@ function egoScore(series: OnlineSeriesPoint[]): number | null {
 
 type Row = [label: string, value: string, title: string];
 
-// The ego score and the LLM usage of the last 24 hours, with the sessions scored in that time, for the empty part of
-// the sidebar. Each part is left out where the role cannot see it or the server does not keep it. A click opens the
+// The ego score and the LLM usage of the last 24 hours, with the sessions scored in that time, in the top bar (`bar`)
+// or the empty part of the sidebar. Each part is left out where the role cannot see it or the server does not keep it. A click opens the
 // view the numbers come from.
-export const SidebarUsage: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
+export const SidebarUsage: React.FC<{ collapsed?: boolean; bar?: boolean }> = ({ collapsed = false, bar = false }) => {
   const { actions } = useTraceContext();
   const tenant = useSelectedTenant();
   const [figures, setFigures] = useState<Figures>({});
@@ -111,22 +111,22 @@ export const SidebarUsage: React.FC<{ collapsed: boolean }> = ({ collapsed }) =>
 
   const rowsOf = (list: Row[]) =>
     list.map(([label, value, title]) => (
-      <span key={label} css={[rowStyle, collapsed && collapsedRowStyle]} title={title}>
+      <span key={label} css={[rowStyle, collapsed && collapsedRowStyle, bar && barRowStyle]} title={title}>
         <span css={valueStyle}>{value}</span>
         <span css={labelStyle}>{label}</span>
       </span>
     ));
 
   return (
-    <div css={[boxStyle, collapsed && collapsedBoxStyle]}>
+    <div css={bar ? barStyle : [boxStyle, collapsed && collapsedBoxStyle]}>
       {ego.length > 0 && (
-        <button css={sectionStyle} onClick={() => actions.setCurrentView('quality')} title={`Last ${windowName}. Open ego.`}>
+        <button css={[sectionStyle, bar && barSectionStyle]} onClick={() => actions.setCurrentView('quality')} title={`Last ${windowName}. Open ego.`}>
           <span css={headingStyle}>ego</span>
           {rowsOf(ego)}
         </button>
       )}
       {day.length > 0 && (
-        <button css={sectionStyle} onClick={() => actions.setCurrentView(figures.usage ? 'usage' : 'quality')} title="Last 24 hours. Open usage.">
+        <button css={[sectionStyle, bar && barSectionStyle]} onClick={() => actions.setCurrentView(figures.usage ? 'usage' : 'quality')} title="Last 24 hours. Open usage.">
           <span css={headingStyle}>24h</span>
           {rowsOf(day)}
         </button>
@@ -197,4 +197,26 @@ const valueStyle = css`
 const labelStyle = css`
   font-size: 11px;
   color: var(--text-tertiary);
+`;
+
+// In the top bar the sections sit side by side and each one is a single line.
+const barStyle = css`
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+`;
+
+const barSectionStyle = css`
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 10px;
+`;
+
+const barRowStyle = css`
+  gap: 4px;
+  flex-direction: row;
+  justify-content: flex-start;
 `;

@@ -6,7 +6,6 @@ import type { ViewType } from '../../lib/types';
 import { SidebarFailed } from './SidebarFailed';
 import { SidebarFlags } from './SidebarFlags';
 import { SidebarReview } from './SidebarReview';
-import { SidebarUsage } from './SidebarUsage';
 import { TABS, tabForView } from './routes';
 import { extHash, extIdFromHash, useExtLayout, type ExtPanel } from '../../lib/ext';
 
@@ -167,8 +166,6 @@ export const Sidebar: React.FC = () => {
         <SidebarFailed collapsed={collapsed} />
         <SidebarReview collapsed={collapsed} />
       </div>
-
-      <SidebarUsage collapsed={collapsed} />
 
       <div css={[bottomStyle, collapsed && collapsedBottomStyle]}>
         <button css={toggleStyle} onClick={toggle} title={collapsed ? 'Show menu' : 'Hide menu'} aria-label={collapsed ? 'Show menu' : 'Hide menu'}>
