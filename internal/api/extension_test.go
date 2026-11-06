@@ -75,6 +75,7 @@ func testExtension(host **Host) *Extension {
 		Assets:  fstest.MapFS{"home.js": {Data: []byte("export default () => {}")}, "keys.js": {Data: []byte("export default () => {}")}},
 		Landing: "keys",
 		First:   true,
+		Lift:    []string{"usage"},
 	}
 }
 
@@ -150,6 +151,7 @@ func TestExtensionPanelsFollowTheRole(t *testing.T) {
 		var out map[string]any
 		must(t, json.NewDecoder(get(t, srv, "/api/ext/panels", cookie).Body).Decode(&out))
 		same(t, true, out["first"], "first")
+		same(t, []any{"usage"}, out["lift"], "lift")
 		return out["landing"]
 	}
 	same(t, "", landing("accounts:someone"), "landing for a viewer, who may not see it")

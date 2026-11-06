@@ -32,6 +32,9 @@ type Extension struct {
 	// Display names a signed-in person for the page's account chip, where the username (an id the host chose) would
 	// read badly. Empty keeps the username. Optional.
 	Display func(username string) string
+	// Lift lists ego views ("usage", "sessions", ...) shown with the host's entries instead of below them, after the
+	// entries that are not admin-only and before those that are.
+	Lift []string
 	// First puts the host's entries (and the Admin toggle) above ego's own views in the sidebar.
 	First bool
 	// Start runs once, after the stores are open and before the listeners start, with the handle the host keeps.
@@ -215,7 +218,7 @@ func (e *Extension) panelsHandler() http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"panels": out, "landing": landing, "first": e.First})
+		_ = json.NewEncoder(w).Encode(map[string]any{"panels": out, "landing": landing, "first": e.First, "lift": e.Lift})
 	}
 }
 

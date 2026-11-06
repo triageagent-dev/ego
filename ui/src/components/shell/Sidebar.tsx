@@ -70,7 +70,7 @@ export const Sidebar: React.FC = () => {
   const { actions, state } = useTraceContext();
   const active = tabForView(state.currentView);
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const { panels, first, landing } = useExtLayout();
+  const { panels, first, landing, lift } = useExtLayout();
   const openPanel = useOpenPanel();
   const [adminOpen, setAdminOpen] = useState(readAdminOpen);
   const viewPanels = panels.filter((p) => !p.group);
@@ -110,25 +110,32 @@ export const Sidebar: React.FC = () => {
     });
   };
 
-  const views = (
-    <div css={[navListStyle, first && panelsStyle]}>
-        {/* The ego page is the logo's, unless the host has a landing panel: then the logo goes there and ego has its own entry. */}
-        {TABS.filter((t) => t.view !== 'quality' || landing).map((t) => (
-          <button
-            key={t.view}
-            css={[navItemStyle, collapsed && collapsedItemStyle, active?.view === t.view && activeItemStyle]}
-            onClick={() => actions.setCurrentView(t.view)}
-            title={collapsed ? t.label : undefined}
-          >
-            {ICONS[t.view]}
-            {!collapsed && t.label}
-          </button>
-        ))}
-      </div>
+  const tabButton = (t: (typeof TABS)[number]) => (
+    <button
+      key={t.view}
+      css={[navItemStyle, collapsed && collapsedItemStyle, active?.view === t.view && activeItemStyle]}
+      onClick={() => actions.setCurrentView(t.view)}
+      title={collapsed ? t.label : undefined}
+    >
+      {ICONS[t.view]}
+      {!collapsed && t.label}
+    </button>
   );
+  // The ego page is the logo's, unless the host has a landing panel: then the logo goes there and ego has its own entry.
+  const shownTabs = TABS.filter((t) => t.view !== 'quality' || landing);
+  const liftedTabs = lift.map((l) => shownTabs.find((t) => t.label === l)).filter((t): t is (typeof TABS)[number] => !!t);
+  const views = (
+    <div css={[navListStyle, first && panelsStyle]}>{shownTabs.filter((t) => !liftedTabs.includes(t)).map(tabButton)}</div>
+  );
+  // The host's entries, the lifted ego views among them: the admin-only entries come last.
+  const hostEntries = [
+    ...viewPanels.filter((p) => !p.admin).map(panelButton),
+    ...liftedTabs.map(tabButton),
+    ...viewPanels.filter((p) => p.admin).map(panelButton),
+  ];
   const hostBlocks = (
     <>
-      {viewPanels.length > 0 && <div css={first ? navListStyle : [navListStyle, panelsStyle]}>{viewPanels.map(panelButton)}</div>}
+      {hostEntries.length > 0 && <div css={first ? navListStyle : [navListStyle, panelsStyle]}>{hostEntries}</div>}
 
       {adminPanels.length > 0 && (
         <div css={[navListStyle, panelsStyle]}>

@@ -29,9 +29,11 @@ export interface ExtLayout {
   landing: string;
   // The host's entries lead the sidebar, above ego's own views.
   first: boolean;
+  // Ego views (by tab label) listed with the host's entries.
+  lift: string[];
 }
 
-const NONE: ExtLayout = { panels: [], landing: '', first: false };
+const NONE: ExtLayout = { panels: [], landing: '', first: false, lift: [] };
 
 let cached: Promise<ExtLayout> | null = null;
 
@@ -39,7 +41,7 @@ let cached: Promise<ExtLayout> | null = null;
 export function loadLayout(): Promise<ExtLayout> {
   cached ??= fetch(PANELS_URL, { credentials: 'same-origin' })
     .then((r) => (r.ok ? r.json() : NONE))
-    .then((b: Partial<ExtLayout>) => ({ panels: b.panels ?? [], landing: b.landing ?? '', first: !!b.first }))
+    .then((b: Partial<ExtLayout>) => ({ panels: b.panels ?? [], landing: b.landing ?? '', first: !!b.first, lift: b.lift ?? [] }))
     .catch(() => NONE);
   return cached;
 }
