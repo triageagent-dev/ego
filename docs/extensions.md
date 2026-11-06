@@ -54,4 +54,9 @@ export default function (el, ctx) {
 The page's CSP is `script-src 'self'`, so the script must be served by the host under `/ext/`, and it may not
 load code from elsewhere. Ids carry no `/`, `?`, `#` or space; the address of a panel is `#ext/<id>`.
 
+`Landing` is the id of the panel a person lands on when they open the address with no view named (ego's own first page
+otherwise); a person who may not see that panel gets ego's. `First: true` puts the host's entries and the Admin toggle
+above ego's own views in the sidebar. `Display(username)` names a signed-in person for the account chip (`/auth/me`
+carries it as `name`); empty keeps the username.
+
 Paths under `/ext/` and `/api/ext/` belong to ego.
