@@ -36,7 +36,7 @@ CI (`.github/workflows/ci.yml`): UI build → `go build`/`vet`/`gofmt -l`/`test`
 Pipeline: **trace loading → conversion to ADK Invocations → metric evaluation**, plus a **live ingestion →
 streaming** path for the UI.
 
-- `cmd/ego/`: subcommands `run`, `serve`, `auth mint-token`, `mcp`. `main.go` holds metric
+- `egocmd/` (public, `cmd/ego/main.go` calls `egocmd.Main(nil)`): subcommands `run`, `serve`, `auth mint-token`, `mcp`. `main.go` holds metric
   dispatch: names in `judgeMetrics` go to `internal/judge` (Gemini via `google.golang.org/genai`, local prompt
   built here); names in `vertexEvalMetrics` go to `internal/vertexeval` (Vertex AI Managed Eval Service via
   ADC, structured instances, scored server-side); everything else goes to `eval.RunMetrics` (local, no
@@ -44,7 +44,7 @@ streaming** path for the UI.
 - `internal/trace` (Span/Trace model, Jaeger JSON) → `internal/loader` (format auto-detect: Jaeger vs OTLP
   JSON/JSONL) → `internal/adk` (`ConvertTrace` auto-detects ADK `gcp.vertex.agent.*` attrs vs
   GenAI-semconv/OpenInference, `genai_converter.go`) → `internal/eval` / `internal/judge` / `internal/vertexeval`.
-- `internal/mcptools`: the one MCP tool registry (`Tools`/`NewServer`), a `Backend` interface, and two backends: `REST` (a client of `serve`, used by `ego mcp`) and the in-process `mcpBackend` in `internal/api/mcpbackend.go`, which reads the stores with the request's `RoleInfo`. Define a tool once, here; never in `cmd/ego` or `internal/api`. `ExtractEvidence` (`internal/api/evidence.go`) is the one reader of stored judge details.
+- `internal/mcptools`: the one MCP tool registry (`Tools`/`NewServer`), a `Backend` interface, and two backends: `REST` (a client of `serve`, used by `ego mcp`) and the in-process `mcpBackend` in `internal/api/mcpbackend.go`, which reads the stores with the request's `RoleInfo`. Define a tool once, here; never in `egocmd` or `internal/api`. `ExtractEvidence` (`internal/api/evidence.go`) is the one reader of stored judge details.
 - `internal/otlp`: AnyValue decoding, protobuf↔JSON bridge, OTLP export → Span/Trace.
 - `internal/incremental`: real-time span/log → conversation-element updates pushed to the UI.
 - `internal/api`: everything behind `serve`.
@@ -74,7 +74,8 @@ streaming** path for the UI.
   - Findings and corrections (`docs/rsi.md`): pure decisions in `internal/online/findings.go` (evidence selection, prompt, answer parsing, state transitions) and `corrections.go` (`Verify`); `onlinefindings.go` wires them (the one judge call goes through `judge.Model` with its own usage hook and the engine's `BudgetMeter`; `findingsMaintain` runs after the detector on every tick, and verification runs even with `findings.enabled: false`), `onlinefindingsstore.go` holds `online_findings`/`online_corrections`, `onlinefindingshandlers.go` the REST twins of the `get_findings`/`register_correction`/`list_corrections` tools. Their wire shape is the `online.Finding`/`online.Correction` snake_case JSON, shared by REST, MCP and the store's `data` column. `fmu` serialises read-modify-write of those rows against the correction endpoint and is never held across a model call or a notification.
   - Labels (`docs/rsi.md`, section 4): pure decisions (agreement, the gate, anchor choice, drift) in `internal/online/labels.go`; `onlinelabels.go` holds `LabelSession`/`Labels`, the status block, the digest lines and `recalibrate` (anchor re-scoring: its own judge models and token counter, the profile's own reserve/settle, state in `online_state`), `onlinelabelsstore.go` the `online_labels` table. `writeFinding` skips a gated metric (`uncalibrated`). `label_session` takes its author from the caller's identity, never from an argument.
 - `skills/ego-rsi/SKILL.md` is the agent-side loop and the single source of the `rsi_loop` MCP prompt: `skills/embed.go` embeds it, `mcptools.NewServer` registers the prompt for both transports, and the Dockerfile copies `skills/` (the Go build needs it). Edit the skill there, never a copy; keep the tool names in it equal to the registry (`internal/mcptools/prompt_test.go` checks).
-- `ui/`: React + Vite + Ant Design, embedded into the binary. Edited here like any other code.
+- Extension point (`internal/api/extension.go`, re-exported by `egocmd/extension.go`, `docs/extensions.md`): a program that embeds ego calls `egocmd.Main(&egocmd.Extension{...})` to add open routes (a sign-in), routes behind ego's login and roles, and sidebar panels whose ES modules it serves under `/ext/`. It needs `--session-secret`; the host starts sessions with `Host.StartSession` and writes role bindings through `Host.Roles()`. Ego itself stays free of anything the host does with it: no accounts, billing or product names here.
+- `ui/`: React + Vite + Ant Design, embedded into the binary. Edited here like any other code. The sidebar lists the host's panels (`lib/ext.ts`, `components/ext/ExtView.tsx`, hash `#ext/<id>`) and puts the admin ones under an Admin toggle.
 - `samples/`: sample traces and eval sets; used by tests and the quickstart.
 
 ## Conventions

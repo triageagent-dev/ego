@@ -1,4 +1,4 @@
-package main
+package egocmd
 
 import (
 	"encoding/json"
@@ -26,7 +26,7 @@ func TestRunScoresAnOTLPGenAITrace(t *testing.T) {
 	}
 	stdout := os.Stdout
 	os.Stdout = w
-	runErr := runCmd([]string{"../../internal/otlp/testdata/langgraph_langsmith.json", "--eval-set", evalSet,
+	runErr := runCmd([]string{"../internal/otlp/testdata/langgraph_langsmith.json", "--eval-set", evalSet,
 		"-m", "tool_trajectory_avg_score", "--output", "json"})
 	os.Stdout = stdout
 	w.Close()

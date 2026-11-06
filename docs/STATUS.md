@@ -86,6 +86,8 @@ What ego supports today, and what it does not.
 - Tenant-limited callers get no shared judge budget in `get_quality`, and an agent-scoped role has no online tools and no `get_usage` (as on the REST endpoints). `GET /api/online/status` serves a tenant-limited role narrowed to its tenants (its spend today against the caps, its open alerts, its sessions scored, the labels block over its tenants, the configuration) with no queue, decision counts or findings counters; an agent-scoped role is refused there (`denyAgentScoped`).
 - The `gh` token goes only to https or loopback servers.
 
+- Extension point for a program that embeds ego (`internal/api/extension.go`, `egocmd.Main(ext)`, `docs/extensions.md`): open routes without a session, routes behind the login and the role resolution (`Host.Identity`, `Host.Access`), session start and end (`Host.StartSession`, `Host.EndSession`), role bindings written by the host (`Host.Roles()`), and sidebar panels (`GET /api/ext/panels`, scripts under `/ext/`, hash `#ext/<id>`; an admin-only panel is left out of the list for anyone else, and the routes it calls must check the role themselves). It needs `--session-secret`, and `--default-role none` still refuses a person no binding covers. The Admin toggle in the sidebar holds the panels with `group: "admin"`.
+
 ## Not supported yet
 
 - `/v1/logs` ingestion, for frameworks that keep message content in log records instead of span attributes.

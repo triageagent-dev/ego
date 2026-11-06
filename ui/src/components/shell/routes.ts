@@ -38,6 +38,8 @@ export function viewForHash(hash: string): ViewType | null {
   if (name === 'settings') return 'settings';
   // The admin page opens from the account menu, for an admin.
   if (name === 'admin') return 'admin';
+  // A panel a host program added to the sidebar: "#ext/<id>".
+  if (name.startsWith('ext/')) return 'ext';
   // The tabs were called "tokens" and "quality" before; old links keep working.
   const label = name === 'tokens' ? 'usage' : name === 'quality' ? 'ego' : name;
   return TABS.find((t) => t.label === label)?.view ?? null;

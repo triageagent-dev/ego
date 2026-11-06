@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { css } from '@emotion/react';
-import { Radio, Play, FileJson, History, Coins, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Radio, Play, FileJson, History, Coins, PanelLeftClose, PanelLeftOpen, ChevronDown, ChevronRight, Puzzle, Users, KeyRound, Server, Building2, CreditCard, Shield, Activity, Settings, Layers, Wallet } from 'lucide-react';
 import { useTraceContext } from '../../context/TraceContext';
 import type { ViewType } from '../../lib/types';
 import { SidebarFailed } from './SidebarFailed';
@@ -8,6 +8,7 @@ import { SidebarFlags } from './SidebarFlags';
 import { SidebarReview } from './SidebarReview';
 import { SidebarUsage } from './SidebarUsage';
 import { TABS, tabForView } from './routes';
+import { extHash, extIdFromHash, useExtPanels, type ExtPanel } from '../../lib/ext';
 
 const ICONS: Partial<Record<ViewType, React.ReactNode>> = {
   streaming: <Radio size={18} />,
@@ -17,7 +18,42 @@ const ICONS: Partial<Record<ViewType, React.ReactNode>> = {
   builder: <FileJson size={18} />,
 };
 
+// The icons a panel can name; any other name gets the puzzle piece.
+const PANEL_ICONS: Record<string, React.ReactNode> = {
+  users: <Users size={18} />,
+  key: <KeyRound size={18} />,
+  server: <Server size={18} />,
+  building: <Building2 size={18} />,
+  card: <CreditCard size={18} />,
+  shield: <Shield size={18} />,
+  activity: <Activity size={18} />,
+  settings: <Settings size={18} />,
+  layers: <Layers size={18} />,
+  wallet: <Wallet size={18} />,
+};
+const panelIcon = (p: ExtPanel): React.ReactNode => PANEL_ICONS[p.icon ?? ''] ?? <Puzzle size={18} />;
+
 const COLLAPSED_KEY = 'ego.sidebar.collapsed';
+const ADMIN_OPEN_KEY = 'ego.sidebar.admin';
+
+const readAdminOpen = (): boolean => {
+  try {
+    return localStorage.getItem(ADMIN_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+// The id of the panel the address names, kept current as the hash changes.
+function useOpenPanel(): string | null {
+  const [id, setId] = useState(() => extIdFromHash(location.hash));
+  useEffect(() => {
+    const onHash = () => setId(extIdFromHash(location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  return id;
+}
 
 const readCollapsed = (): boolean => {
   try {
@@ -33,6 +69,35 @@ export const Sidebar: React.FC = () => {
   const { actions, state } = useTraceContext();
   const active = tabForView(state.currentView);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const panels = useExtPanels();
+  const openPanel = useOpenPanel();
+  const [adminOpen, setAdminOpen] = useState(readAdminOpen);
+  const viewPanels = panels.filter((p) => !p.group);
+  const adminPanels = panels.filter((p) => p.group === 'admin');
+  const panelOnShow = state.currentView === 'ext' ? openPanel : null;
+  // A panel under the toggle that is on show keeps it open, so the page never has an unlisted entry.
+  const adminShown = adminOpen || adminPanels.some((p) => p.id === panelOnShow);
+  const toggleAdmin = () => {
+    setAdminOpen(!adminShown);
+    try {
+      localStorage.setItem(ADMIN_OPEN_KEY, adminShown ? '0' : '1');
+    } catch {
+      // the choice just does not survive a reload
+    }
+  };
+  const panelButton = (p: ExtPanel) => (
+    <button
+      key={p.id}
+      css={[navItemStyle, collapsed && collapsedItemStyle, panelOnShow === p.id && activeItemStyle]}
+      onClick={() => {
+        location.hash = extHash(p.id);
+      }}
+      title={collapsed ? p.label : undefined}
+    >
+      {panelIcon(p)}
+      {!collapsed && p.label}
+    </button>
+  );
   const toggle = () => {
     setCollapsed((c) => {
       try {
@@ -67,6 +132,23 @@ export const Sidebar: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {viewPanels.length > 0 && <div css={[navListStyle, panelsStyle]}>{viewPanels.map(panelButton)}</div>}
+
+      {adminPanels.length > 0 && (
+        <div css={[navListStyle, panelsStyle]}>
+          <button
+            css={[navItemStyle, collapsed && collapsedItemStyle, groupStyle]}
+            onClick={toggleAdmin}
+            aria-expanded={adminShown}
+            title={collapsed ? 'Admin' : undefined}
+          >
+            {adminShown ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+            {!collapsed && 'Admin'}
+          </button>
+          {adminShown && adminPanels.map(panelButton)}
+        </div>
+      )}
 
       <div css={flagsStyle}>
         <SidebarFlags collapsed={collapsed} />
@@ -172,6 +254,19 @@ const flagsStyle = css`
   &:empty {
     display: none;
   }
+`;
+
+// The host's entries, set apart from the views by a rule.
+const panelsStyle = css`
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-default);
+`;
+
+const groupStyle = css`
+  color: var(--text-tertiary);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
 `;
 
 const navListStyle = css`

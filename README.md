@@ -584,7 +584,8 @@ make dev-frontend          # Vite on :5173, calls the backend directly
 ```
 
 ```
-cmd/ego/             CLI: run, serve, auth mint-token, mcp
+cmd/ego/             main of the CLI
+egocmd/             the CLI itself (run, serve, auth mint-token, mcp) and the extension point a host program embeds ego through
 internal/trace/      normalized Span/Trace model, Jaeger JSON loader
 internal/otlp/       OTLP decoding and conversion to traces
 internal/loader/     trace format auto-detection

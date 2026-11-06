@@ -15,6 +15,7 @@ import { Sidebar } from './components/shell/Sidebar';
 import { startConnectionMonitor } from './lib/connection';
 import { TABS, tabForView, viewForHash } from './components/shell/routes';
 import { AdminView } from './components/settings/AdminView';
+import { ExtView } from './components/ext/ExtView';
 import { SettingsView } from './components/settings/SettingsView';
 import { SessionExpiredBanner } from './components/SessionExpiredBanner';
 import { ArchiveBanner } from './components/ArchiveBanner';
@@ -97,6 +98,7 @@ function AppContent() {
       {state.currentView === 'quality' && <QualityView />}
       {state.currentView === 'settings' && <SettingsView />}
       {state.currentView === 'admin' && <AdminView />}
+      {state.currentView === 'ext' && <ExtView />}
     </main>
   );
 

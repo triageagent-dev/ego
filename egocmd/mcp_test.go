@@ -1,4 +1,4 @@
-package main
+package egocmd
 
 import (
 	"encoding/json"
@@ -20,7 +20,7 @@ func samplesDir(t *testing.T) string {
 	if !ok {
 		t.Fatal("could not resolve test file path")
 	}
-	return filepath.Join(filepath.Dir(file), "..", "..", "samples")
+	return filepath.Join(filepath.Dir(file), "..", "samples")
 }
 
 // structuredContent decodes a CallToolResult produced by

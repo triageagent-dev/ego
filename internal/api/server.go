@@ -226,6 +226,10 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mux.HandleFunc("/api/admin/senders/{id}", adminSenderByIDHandler(senderStore))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens", adminSenderTokensHandler(senderStore, tenantNames))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens/{tokenId}", adminSenderTokenByIDHandler(senderStore))
+	ext := currentExtension()
+	if ext != nil {
+		ext.mountGated(mux)
+	}
 
 	uiDist, err := fs.Sub(uiassets.DistFS, "dist")
 	if err != nil {
@@ -303,6 +307,19 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		roleOrg = githubOAuth.Org
 	}
 	topMux.HandleFunc("/api/health", healthFor(store))
+	if ext != nil {
+		if sessionSecret == "" {
+			return fmt.Errorf("extension %q needs --session-secret: its sign-in has no session to start without it", ext.Name)
+		}
+		ext.mountOpen(topMux)
+		host := &Host{secret: sessionSecret, revoked: revoked, roles: roleStore}
+		if ext.Start != nil {
+			if err := ext.Start(host); err != nil {
+				return fmt.Errorf("extension %q: %w", ext.Name, err)
+			}
+		}
+		logx.Infof("extension %q mounted: %d panel(s), %d open and %d gated path(s)", ext.Name, len(ext.Panels), len(ext.OpenPaths), len(ext.GatedPaths))
+	}
 	topMux.HandleFunc("/auth/me", authMeHandler(sessionSecret, ghTokens, revoked, roleStore, roleOrg))
 	if githubOAuth != nil {
 		topMux.HandleFunc("/auth/login", authLoginHandler(githubOAuth))

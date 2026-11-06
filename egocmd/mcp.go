@@ -7,7 +7,7 @@
 // evaluate_traces needs no server and no token at all: it loads trace files from local disk and evaluates them
 // in-process, exactly like `ego run`. Every other tool is defined in internal/mcptools, shared with the MCP
 // endpoint of `serve`, and reaches the server through its REST API.
-package main
+package egocmd
 
 import (
 	"context"
