@@ -11,8 +11,9 @@ import (
 	tracepkg "github.com/triageagent-dev/ego/internal/trace"
 )
 
-// Threads, segments and turns. Opt-in: only a sender that declares a thread with the resource attribute ego.thread
-// (an always-on agent) gets any of this. A session without it is its own thread, part 1, and works as it always did:
+// Threads, segments and turns. Opt-in: only a sender that declares a thread with the attribute ego.thread (an
+// always-on agent; on the resource, or per trace on one of its spans when one program runs several agents) gets any
+// of this. A session without it is its own thread, part 1, and works as it always did:
 // it completes 30 s after its last span (3 s after a root), is queued for scoring then, reopens on a late span, and is
 // capped at maxSpansPerSession.
 //
