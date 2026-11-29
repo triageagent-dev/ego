@@ -328,12 +328,26 @@ func callTool(t *testing.T, h http.Handler, token, name string, args map[string]
 		Result mcpToolResult `json:"result"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &rpc)
+	// A list answer is under "items" (mcptools.objectResults); the tests of the tools read the list.
+	rpc.Result.Raw = rpc.Result.StructuredContent
+	var list struct {
+		Items json.RawMessage `json:"items"`
+	}
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(rpc.Result.Raw, &keys) == nil && len(keys) == 1 && json.Unmarshal(rpc.Result.Raw, &list) == nil && list.Items != nil {
+		rpc.Result.StructuredContent = list.Items
+	}
 	return rec.Code, rpc.Result
 }
 
 type mcpToolResult struct {
 	IsError           bool            `json:"isError"`
 	StructuredContent json.RawMessage `json:"structuredContent"`
+	Content           []struct {
+		Text string `json:"text"`
+	} `json:"content"`
+	// Raw is structuredContent as the server sent it.
+	Raw json.RawMessage `json:"-"`
 }
 
 func TestMCPRoute_SenderTokenAuthenticatesAsTenantLimitedMember(t *testing.T) {

@@ -381,7 +381,8 @@ rates, regression detection and notification sinks are described in
 ## MCP server
 
 The server mounts a [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `POST /mcp`
-(streamable HTTP). Agents and editors talk to it directly; nothing runs on the client.
+(streamable HTTP). Agents and editors talk to it directly; nothing runs on the client. A tool's list answer is under
+`items` in `structuredContent`, which MCP wants to be an object; its text content is the list itself.
 
 ### Sign in from the app
 

@@ -524,7 +524,7 @@ func Tools(b Backend, o Options) []server.ServerTool {
 			), Handler: deleteRoleBindingHandler(b)},
 		)
 	}
-	return tools
+	return objectResults(tools)
 }
 
 func toolError(err error) (*mcp.CallToolResult, error) {

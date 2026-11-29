@@ -308,7 +308,9 @@ func TestListTenantsFindsAKeyByName(t *testing.T) {
 	if strings.Contains(bySender, `"legacy"`) || !strings.Contains(bySender, `"core/acme"`) {
 		t.Errorf("query CORE/ = %s, want the two core tenants", bySender)
 	}
-	if none := string(mustJSON(t, call(t, tool, map[string]any{"query": "nowhere"}).StructuredContent)); none != "[]" {
-		t.Errorf("query nowhere = %s, want an empty list", none)
+	// A list is under "items" in structuredContent, which MCP wants to be an object; the text is the list itself.
+	res := call(t, tool, map[string]any{"query": "nowhere"})
+	if none := string(mustJSON(t, res.StructuredContent)); none != `{"items":[]}` || text(res) != "[]" {
+		t.Errorf("query nowhere = %s, text %q, want an empty list", none, text(res))
 	}
 }
