@@ -97,6 +97,15 @@ auth:
   # -- How long a browser session lasts before the user signs in again (--session-ttl, 5m to 24h; empty: 8h). Org
   # membership and teams are read at sign-in, so a member removed from the org keeps access until the session ends.
   sessionTTL: ""
+  # -- MCP clients sign a person in to /mcp with the GitHub sign-in above (OAuth with PKCE), so nobody pastes a token.
+  # Needs publicUrl. The gateway must route /.well-known/oauth-*, /register, /authorize and /token (httpRoute.rootPaths).
+  mcpSignIn:
+    enabled: true
+    # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 720h).
+    ttl: ""
+    # -- https callbacks of hosted MCP clients, compared exactly (--mcp-redirect-uris; empty: Claude's and Cursor's;
+    # ["none"]: no hosted client). Apps on the person's own device may always sign in.
+    redirectURIs: []
   githubOrg: ""
   publicUrl: ""
   # -- Secret holding GITHUB_CLIENT_SECRET.
@@ -248,6 +257,11 @@ httpRoute:
     - /api/streaming
     - /api/validate
     - /mcp
+    - /.well-known/oauth-protected-resource
+    - /.well-known/oauth-authorization-server
+    - /register
+    - /authorize
+    - /token
     - /stream
     - /auth
 

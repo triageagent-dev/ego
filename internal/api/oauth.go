@@ -40,6 +40,12 @@ type GitHubOAuthConfig struct {
 	// SessionTTL is how long a browser session lasts (0: DefaultSessionTTL). A member removed from the org, or from a
 	// team, keeps their access until the session ends, so a shorter one closes that gap sooner.
 	SessionTTL time.Duration
+	// NoMCPSignIn turns off signing in to /mcp from an MCP client (mcpoauth.go): clients then need a token.
+	NoMCPSignIn bool
+	// MCPSignInTTL is how long such a sign-in lasts at most (0: DefaultMCPSignInTTL).
+	MCPSignInTTL time.Duration
+	// MCPRedirectURIs are the https callbacks hosted MCP clients may use (nil: DefaultMCPRedirectURIs; empty: none).
+	MCPRedirectURIs []string
 	// pins refuses a login that now belongs to another GitHub account than the one first seen (identitypin.go).
 	pins *identityPins
 }
@@ -236,7 +242,7 @@ func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.Hand
 		cfg.auditf("auth: GitHub OAuth: %s authenticated (member of %s)", username, cfg.Org)
 		setCookie(w, sessionCookieName, mintSessionCookie(username, cfg.SessionSecret), sessionTTL)
 		deleteCookie(w, stateCookieName)
-		http.Redirect(w, r, "/evals", http.StatusFound)
+		http.Redirect(w, r, nextAfterSignIn(w, r), http.StatusFound)
 	}
 }
 

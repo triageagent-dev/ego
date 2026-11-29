@@ -337,7 +337,15 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mcpTools := newMCPBackend(store, archive, onlineEngine, roleStore)
 	mcpTools.names = tenantNames
 	mcpTools.senders = senderStore
-	topMux.Handle(mcpPath, mcpRoute(sessionSecret, senderStore, roleStore, roleOrg, ghTokens, revoked, mcpTools))
+	mcpSignIn, err := newMCPAuthorizer(githubOAuth, roleStore, revoked, proxies, archive)
+	if err != nil {
+		return fmt.Errorf("MCP sign-in: %w", err)
+	}
+	if mcpSignIn != nil {
+		mcpSignIn.register(topMux)
+		logx.Infof("MCP clients may sign in at %s%s (a sign-in lasts at most %s)", githubOAuth.PublicURL, mcpPath, mcpSignIn.signInTTL)
+	}
+	topMux.Handle(mcpPath, mcpRoute(sessionSecret, senderStore, roleStore, roleOrg, ghTokens, revoked, mcpTools, mcpSignIn))
 
 	go func() {
 		logx.Infof("ego listening on %s", addr)
@@ -380,9 +388,14 @@ func MCPToolOptions() mcptools.Options {
 
 // mcpRoute is the MCP endpoint behind the same login and roles as /api. Agents also get in with the ingest token
 // of their sender, as a member limited to that sender's tenants.
-func mcpRoute(secret string, senders *SenderStore, roleStore *RoleStore, org string, ghTokens *githubTokenValidator, revoked *revocations, backend mcptools.Backend) http.Handler {
+// A signIn, when given, lets MCP clients sign a person in (mcpoauth.go).
+func mcpRoute(secret string, senders *SenderStore, roleStore *RoleStore, org string, ghTokens *githubTokenValidator, revoked *revocations, backend mcptools.Backend, signIn ...*mcpAuthorizer) http.Handler {
 	roled := withRole(roleStore, org, ghTokens, delegateTenant(mcptools.NewHTTPHandler(backend, MCPToolOptions())).ServeHTTP)
-	return senderGate(secret, senders, roled, requireSession(secret, ghTokens, revoked, roled))
+	route := senderGate(secret, senders, roled, requireSession(secret, ghTokens, revoked, roled))
+	if len(signIn) > 0 {
+		route = signIn[0].gate(roled, route)
+	}
+	return route
 }
 
 // healthHandler implements GET /api/health, enveloped the same way..., "error": null} response shape (confirmed

@@ -80,6 +80,15 @@ spec:
             {{- with .Values.auth.sessionTTL }}
             - --session-ttl={{ . }}
             {{- end }}
+            {{- if eq .Values.auth.mcpSignIn.enabled false }}
+            - --no-mcp-signin
+            {{- end }}
+            {{- with .Values.auth.mcpSignIn.ttl }}
+            - --mcp-signin-ttl={{ . }}
+            {{- end }}
+            {{- with .Values.auth.mcpSignIn.redirectURIs }}
+            - --mcp-redirect-uris={{ join "," . }}
+            {{- end }}
             - --session-db=/data/{{ .Values.persistence.dbFile }}
             - --session-memory={{ .Values.persistence.memorySessions }}
             - --session-memory-mb={{ .Values.persistence.memoryMB }}

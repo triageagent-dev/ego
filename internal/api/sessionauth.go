@@ -31,9 +31,19 @@ type identity struct {
 	Sender   string // identitySender only: the sender whose ingest token authenticated the request.
 	// SenderTenant is the tenant that token is bound to ("" when it is not): it then reads that tenant only.
 	SenderTenant string
+	// identityMCPOAuth only: the person's GitHub teams as of their sign-in.
+	Teams      []string
+	TeamsKnown bool
 }
 
 const identityGitHub = "github"
+
+type authChallengeKey struct{}
+
+// withAuthChallenge sets what a 401 of requireSession says in WWW-Authenticate: how a client signs in.
+func withAuthChallenge(ctx context.Context, challenge string) context.Context {
+	return context.WithValue(ctx, authChallengeKey{}, challenge)
+}
 
 // identitySender is a sender authenticated by its ingest token, on /mcp only; Username is "sender:<id>".
 const identitySender = "sender"
@@ -128,6 +138,9 @@ func requireSession(secret string, ghTokens *githubTokenValidator, revoked *revo
 			return
 		}
 		if isAPIPath(r.URL.Path) {
+			if challenge, ok := r.Context().Value(authChallengeKey{}).(string); ok {
+				w.Header().Set("WWW-Authenticate", challenge)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "not authenticated"})

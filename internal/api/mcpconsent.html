@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect to ego</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0f0c; color: #d7e0da;
+         font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 16px; box-sizing: border-box; }
+  main { width: 100%; max-width: 440px; border: 1px solid #2a3a30; border-radius: 8px; padding: 24px; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .who { color: #8fa396; margin: 0 0 16px; }
+  dl { margin: 0 0 16px; } dt { color: #8fa396; } dd { margin: 0 0 10px; overflow-wrap: anywhere; font-weight: 600; }
+  label { display: block; margin: 8px 0; }
+  .note { color: #8fa396; font-size: 13px; }
+  .buttons { display: flex; gap: 12px; margin-top: 20px; }
+  button { flex: 1; padding: 10px; border-radius: 6px; border: 1px solid #2a3a30; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button[value="allow"] { background: #2f7d4f; border-color: #2f7d4f; color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connect an app to ego</h1>
+  <p class="who">Signed in as {{.Username}}</p>
+  <dl>
+    <dt>The app calls itself</dt>
+    <dd>{{if .ClientName}}{{.ClientName}}{{else}}(no name){{end}}</dd>
+    <dt>Access will be sent to</dt>
+    <dd>{{.Destination}}</dd>
+  </dl>
+  <p class="note">Allow only if you just asked this app to connect. The name is the app's own claim; the address is where your access goes. It gets what your account may see, until you are signed out of it.</p>
+  <form method="post" action="/authorize">
+    <input type="hidden" name="client_id" value="{{.ClientID}}">
+    <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+    <input type="hidden" name="state" value="{{.State}}">
+    <input type="hidden" name="scope" value="{{.Scope}}">
+    <input type="hidden" name="resource" value="{{.Resource}}">
+    <input type="hidden" name="code_challenge" value="{{.Challenge}}">
+    <input type="hidden" name="expires" value="{{.Expires}}">
+    <input type="hidden" name="confirm" value="{{.Confirm}}">
+    {{if .CanWrite}}
+    <label><input type="radio" name="access" value="write" checked> Read and write (corrections, labels)</label>
+    <label><input type="radio" name="access" value="read"> Read only</label>
+    {{else}}
+    <p>Access: read only</p>
+    {{end}}
+    {{if .CanAdmin}}
+    <label><input type="checkbox" name="admin" value="yes"> Also allow admin tools (delete sessions, manage access and keys)</label>
+    {{end}}
+    <div class="buttons">
+      <button type="submit" name="decision" value="cancel">Cancel</button>
+      <button type="submit" name="decision" value="allow">Allow</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>
