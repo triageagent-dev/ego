@@ -240,10 +240,15 @@ func (a *mcpAuthorizer) register(mux *http.ServeMux) {
 	mux.HandleFunc("/token", a.handleToken)
 }
 
-// challenge is the WWW-Authenticate of a 401 on /mcp without a token: where a client learns how to sign in. It is
-// worded as the Triage core words it, which the MCP apps in use sign in with.
+// challenge is the WWW-Authenticate of a 401 on /mcp without a token: where a client learns how to sign in. It says
+// it twice: as the standard does (RFC 9728, resource_metadata naming the protected resource's document), and as the
+// Triage core words it (resource_metadata_uri naming the authorization server's), which apps in use sign in with.
 func (a *mcpAuthorizer) challenge() string {
-	return `Bearer realm="` + a.publicURL + `", resource_metadata_uri="` + a.publicURL + authServerMetadata + `"`
+	return `Bearer realm="` + a.publicURL + `", ` + a.resourceMetadataParam() + `, resource_metadata_uri="` + a.publicURL + authServerMetadata + `"`
+}
+
+func (a *mcpAuthorizer) resourceMetadataParam() string {
+	return `resource_metadata="` + a.publicURL + protectedResource + mcpPath + `"`
 }
 
 // gate lets an access token of this server through to direct, the role-resolving handler, and everything else to
@@ -257,7 +262,7 @@ func (a *mcpAuthorizer) gate(direct, next http.Handler) http.Handler {
 		if ok && strings.HasPrefix(token, mcpAccessPrefix) {
 			id, found := a.identify(token)
 			if !found {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="`+a.publicURL+`", error="invalid_token"`)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+a.publicURL+`", error="invalid_token", `+a.resourceMetadataParam())
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
 				return
 			}

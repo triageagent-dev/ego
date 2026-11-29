@@ -198,8 +198,9 @@ func (s *signInServer) refresh(in signIn) reply {
 func TestMCPSignInDiscovery(t *testing.T) {
 	s := newSignInServer(t)
 	r := s.mcp("", "tools/list", "")
-	// The words the Triage core answers with.
-	want := `Bearer realm="` + s.srv.URL + `", resource_metadata_uri="` + s.srv.URL + `/.well-known/oauth-authorization-server"`
+	// The standard's parameter, and the words the Triage core answers with.
+	want := `Bearer realm="` + s.srv.URL + `", resource_metadata="` + s.srv.URL + `/.well-known/oauth-protected-resource/mcp", resource_metadata_uri="` +
+		s.srv.URL + `/.well-known/oauth-authorization-server"`
 	if r.status != 401 || r.header.Get("WWW-Authenticate") != want {
 		t.Fatalf("without a token: %d %q", r.status, r.header.Get("WWW-Authenticate"))
 	}
@@ -230,7 +231,8 @@ func TestMCPSignInEndToEnd(t *testing.T) {
 	if r := s.mcp(in.refresh, "tools/list", ""); r.status != 401 {
 		t.Errorf("a refresh token as a bearer = %d", r.status)
 	}
-	if r := s.mcp("egoa_forged", "tools/list", ""); r.status != 401 || !strings.Contains(r.header.Get("WWW-Authenticate"), "invalid_token") {
+	if r := s.mcp("egoa_forged", "tools/list", ""); r.status != 401 || !strings.Contains(r.header.Get("WWW-Authenticate"), "invalid_token") ||
+		!strings.Contains(r.header.Get("WWW-Authenticate"), `resource_metadata="`+s.srv.URL+`/.well-known/oauth-protected-resource/mcp"`) {
 		t.Errorf("a made-up token = %d %q", r.status, r.header.Get("WWW-Authenticate"))
 	}
 	// An access token ends after an hour; the refresh gives a new pair.

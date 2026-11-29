@@ -391,8 +391,8 @@ With GitHub sign-in configured, an MCP app needs only the address:
 claude mcp add --transport http ego https://ego.example.com/mcp   # then /mcp → Authenticate
 ```
 
-The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` and `/.well-known/oauth-authorization-server` say
-where, and it registers itself) and opens ego in your browser. It works as the Triage core's sign-in does: with a
+The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` names `/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-authorization-server`, and it registers itself) and opens ego in your browser. It works as the Triage core's sign-in does: with a
 signed-in browser the app is answered at once, with no further question; otherwise you are sent to the GitHub sign-in,
 and start the connection again from the app afterwards.
 
