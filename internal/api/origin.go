@@ -37,6 +37,26 @@ func mustCheckOrigin(r *http.Request) bool {
 	return true
 }
 
+// hostedClientCall is a call to /mcp that carries no cookie. With a login in force such a call has only what it
+// presents itself, a token or nothing, so there is no browser authority for another site to abuse, and a hosted MCP
+// app may send its own website as Origin.
+func hostedClientCall(r *http.Request) bool {
+	return r.URL.Path == mcpPath && len(r.Header.Values("Cookie")) == 0 && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+// signedInOriginGuard is originGuard for a server with a login: it also lets a hostedClientCall through. A server
+// without one keeps originGuard for every path, as there a call with nothing in it is an admin's.
+func signedInOriginGuard(publicHost string, next http.Handler) http.Handler {
+	guarded := originGuard(publicHost, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hostedClientCall(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	})
+}
+
 func originAllowed(r *http.Request, publicHost string) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {

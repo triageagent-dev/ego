@@ -28,8 +28,10 @@
     <dd>{{if .ClientName}}{{.ClientName}}{{else}}(no name){{end}}</dd>
     <dt>Access will be sent to</dt>
     <dd>{{.Destination}}</dd>
+    <dt>Full address</dt>
+    <dd>{{.RedirectURI}}</dd>
   </dl>
-  <p class="note">Allow only if you just asked this app to connect. The name is the app's own claim; the address is where your access goes. It gets what your account may see, until you are signed out of it.</p>
+  <p class="note">Allow only if you just asked this app to connect. The name is the app's own claim; the address is where your access goes. It gets what your account may see, for up to {{.LastsAtMost}}. Signing out of ego does not end it; an admin can.</p>
   <form method="post" action="/authorize">
     <input type="hidden" name="client_id" value="{{.ClientID}}">
     <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">

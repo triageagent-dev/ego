@@ -121,6 +121,8 @@ type RoleStore struct {
 	teamCache   map[string]teamCacheEntry
 	// onChange runs after a binding is stored or removed, so streams opened under the old role can end.
 	onChange func()
+	// onTeams hears every reading of a person's teams (mcpoauth.go keeps its sign-ins current with it).
+	onTeams func(username string, teams []string)
 }
 
 // SetOnChange registers fn to run after every change to a binding.
@@ -359,8 +361,19 @@ func (s *RoleStore) dropTeams(username string) {
 
 func (s *RoleStore) setTeams(username string, teams []string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.teamCache[strings.ToLower(username)] = teamCacheEntry{teams: teams, expires: time.Now().Add(teamCacheTTL())}
+	learned := s.onTeams
+	s.mu.Unlock()
+	if learned != nil {
+		learned(username, teams)
+	}
+}
+
+// setOnTeams registers fn to hear every reading of a person's teams.
+func (s *RoleStore) setOnTeams(fn func(username string, teams []string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onTeams = fn
 }
 
 // RoleInfo is one request's resolved access level: computed once per

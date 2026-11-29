@@ -60,7 +60,7 @@ func newSignInServer(t *testing.T, bindings ...RoleBinding) *signInServer {
 	s.az.register(top)
 	store := NewSessionStore(nil)
 	top.Handle(mcpPath, mcpRoute(signInSecret, nil, s.roles, "acme", nil, s.revoked, newMCPBackend(store, archive, nil, s.roles), s.az))
-	handler = securityHeaders(originGuard("", top))
+	handler = securityHeaders(signedInOriginGuard("", top))
 	return s
 }
 
@@ -218,7 +218,8 @@ func (s *signInServer) refresh(in signIn) reply {
 func TestMCPSignInDiscovery(t *testing.T) {
 	s := newSignInServer(t)
 	r := s.mcp("", "tools/list", "")
-	want := `Bearer realm="` + s.srv.URL + `", resource_metadata="` + s.srv.URL + `/.well-known/oauth-protected-resource/mcp"`
+	// The words the Triage core answers with.
+	want := `Bearer realm="` + s.srv.URL + `", resource_metadata_uri="` + s.srv.URL + `/.well-known/oauth-authorization-server"`
 	if r.status != 401 || r.header.Get("WWW-Authenticate") != want {
 		t.Fatalf("without a token: %d %q", r.status, r.header.Get("WWW-Authenticate"))
 	}
@@ -369,6 +370,32 @@ func TestMCPSignInEndsWhenAccessDoes(t *testing.T) {
 	})
 }
 
+// A hosted app calls /mcp from its own servers and may name its website as Origin: it must get the 401 that starts
+// the sign-in, then its answers, never a 403. A call with a cookie is still held to this server's origin.
+func TestMCPSignInHostedAppOrigin(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	call := func(headers map[string]string) reply {
+		h := map[string]string{"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Origin": "https://www.cursor.com"}
+		for k, v := range headers {
+			h[k] = v
+		}
+		return s.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, h)
+	}
+	if r := call(nil); r.status != 401 || !strings.Contains(r.header.Get("WWW-Authenticate"), "resource_metadata_uri=") {
+		t.Errorf("without a token = %d %q", r.status, r.header.Get("WWW-Authenticate"))
+	}
+	in := s.signInAs("bob", nil)
+	if r := call(map[string]string{"Authorization": "Bearer " + in.access}); r.status != 200 {
+		t.Errorf("with the token = %d %s", r.status, r.body)
+	}
+	if r := call(map[string]string{"Cookie": s.session("bob")}); r.status != 403 {
+		t.Errorf("another site with the person's cookie = %d", r.status)
+	}
+	if r := s.do("POST", "/api/online/findings/sweep", "", map[string]string{"Origin": "https://www.cursor.com"}); r.status != 403 {
+		t.Errorf("the exemption reaches past /mcp: %d", r.status)
+	}
+}
+
 func TestMCPSignInRedirects(t *testing.T) {
 	s := newSignInServer(t)
 	for uri, want := range map[string]bool{
@@ -392,6 +419,18 @@ func TestMCPSignInRedirects(t *testing.T) {
 		"http://localhost:1/cb#frag":                           false,
 		"/relative":                                            false,
 		"http://localhost:1/a;b":                               false,
+		// Schemes that open the web address written after them, in the opaque and in the host form.
+		"microsoft-edge:https://evil.example/cb":            false,
+		"googlechromes://evil.example/cb":                   false,
+		"x-safari-https://evil.example/cb":                  false,
+		"webcal://evil.example/cb":                          false,
+		"ftps://evil.example/cb":                            false,
+		"smb://evil.example/share":                          false,
+		"firefox://open-url?url=https%3A%2F%2Fevil.example": false,
+		"com.example.app:https://evil.example/cb":           false,
+		"vscode://anysphere.cursor-mcp/oauth/callback":      true,
+		// A letter that folds to a listed host's.
+		"https://claude.a\u0130/api/mcp/auth_callback": false,
 	} {
 		if got := s.az.redirectAllowed(uri); got != want {
 			t.Errorf("redirectAllowed(%q) = %v", uri, got)
@@ -424,7 +463,8 @@ func TestMCPSignInConsentCannotBeForged(t *testing.T) {
 		t.Fatal("a visit to /authorize issued a code")
 	}
 	csp := page.header.Get("Content-Security-Policy")
-	if !strings.Contains(csp, "form-action 'self' http://localhost:33123;") || !strings.Contains(csp, "frame-ancestors 'none'") {
+	// No form-action: it would stop a redirect the app's own address makes after the answer.
+	if strings.Contains(csp, "form-action") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.HasPrefix(csp, "default-src 'none';") {
 		t.Errorf("CSP = %q", csp)
 	}
 	good := consentForm(page.body)
@@ -483,7 +523,6 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 		"wrong verifier": {"code_verifier", strings.Repeat("z", 50)},
 		"no verifier":    {"code_verifier", ""},
 		"another client": {"client_id", "mcpc-other"},
-		"no client":      {"client_id", ""},
 		"another uri":    {"redirect_uri", "http://localhost:1/callback"},
 		"another server": {"resource", "https://other.example/mcp"},
 	} {
@@ -495,7 +534,14 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 		}
 		s.az.rates = map[string]*mcpRate{}
 	}
+	// A client may leave client_id out of the exchange, as Triage lets it.
 	c, client := code()
+	bare := form(c, client)
+	bare.Del("client_id")
+	if r := s.token(bare); r.status != 200 {
+		t.Errorf("without client_id = %d %s", r.status, r.body)
+	}
+	c, client = code()
 	if r := s.token(form(c, client)); r.status != 200 {
 		t.Fatalf("redeem = %d %s", r.status, r.body)
 	}
@@ -566,5 +612,181 @@ func TestMCPSignInOff(t *testing.T) {
 	bad := &GitHubOAuthConfig{SessionSecret: signInSecret, PublicURL: "https://ego.example", MCPRedirectURIs: []string{"http://example.com/cb"}}
 	if _, err := newMCPAuthorizer(bad, roles, nil, nil, nil); err == nil {
 		t.Error("a callback that is not https was accepted")
+	}
+}
+
+// A code allowed before a revocation, or before the person logged out, must not become a sign-in after it.
+func TestMCPSignInCodeDiesWithTheSession(t *testing.T) {
+	for name, cut := range map[string]func(s *signInServer, session string){
+		"person revoked": func(s *signInServer, _ string) {
+			if err := s.revoked.RevokeSubject("bob", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"logged out": func(s *signInServer, cookie string) {
+			tok, ok := parseToken(strings.TrimPrefix(cookie, sessionCookieName+"="), signInSecret)
+			if !ok {
+				t.Fatal("no session")
+			}
+			if err := s.revoked.RevokeToken(tok.ID, tok.Expiry); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+			cookie := s.session("bob")
+			client := s.registerClient(testRedirect)
+			f := consentForm(s.consent(cookie, client, testRedirect, "").body)
+			f.Set("decision", "allow")
+			loc, _ := url.Parse(s.answer(cookie, f, s.srv.URL).header.Get("Location"))
+			cut(s, cookie)
+			// The code is traded in a later second than the revocation.
+			s.now = s.now.Add(30 * time.Second)
+			r := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "code_verifier": {testVerifier}, "client_id": {client}})
+			if r.status != 400 {
+				t.Errorf("trading the code = %d %s", r.status, r.body)
+			}
+		})
+	}
+}
+
+// An earlier refresh token ends the sign-in however many turns ago it was, and a forged one ends nothing.
+func TestMCPSignInAnyEarlierRefreshTokenIsReuse(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	first := s.signInAs("bob", nil)
+	cur := first
+	for i := 0; i < 40; i++ {
+		m := s.refresh(cur).json(t)
+		cur = signIn{client: cur.client, access: m["access_token"].(string), refresh: m["refresh_token"].(string)}
+	}
+	parts := strings.Split(first.refresh, "~")
+	forged := signIn{client: cur.client, refresh: parts[0] + "~0~egoc_x~" + strings.Repeat("0", 64)}
+	if r := s.refresh(forged); r.status != 400 {
+		t.Errorf("a forged token = %d", r.status)
+	}
+	if r := s.mcp(cur.access, "tools/list", ""); r.status != 200 {
+		t.Fatalf("a forged token ended the sign-in: %d", r.status)
+	}
+	if r := s.refresh(first); r.status != 400 {
+		t.Errorf("the first token again = %d", r.status)
+	}
+	if r := s.mcp(cur.access, "tools/list", ""); r.status != 401 {
+		t.Errorf("after reuse the access token still works: %d", r.status)
+	}
+}
+
+// One sign-in is cut off by the id the audit line shows.
+func TestMCPSignInRevokedByItsID(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	in := s.signInAs("bob", nil)
+	other := s.signInAs("bob", nil)
+	id, ok := s.az.identify(in.access)
+	if !ok {
+		t.Fatal("not signed in")
+	}
+	if err := s.revoked.RevokeToken(id.TokenID, time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.mcp(in.access, "tools/list", ""); r.status != 401 {
+		t.Errorf("revoked sign-in = %d", r.status)
+	}
+	if r := s.mcp(other.access, "tools/list", ""); r.status != 200 {
+		t.Errorf("the other sign-in = %d", r.status)
+	}
+}
+
+// Newer teams replace the ones a sign-in was made with: leaving the admin team must hold after the cache forgets.
+func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
+	s := newSignInServer(t,
+		RoleBinding{SubjectType: "user", Subject: "eve", Role: RoleViewer},
+		RoleBinding{SubjectType: "team", Subject: "acme/admins", Role: RoleAdmin})
+	s.roles.setTeams("eve", []string{"acme/admins"})
+	cookie := sessionCookieName + "=" + mintSessionCookie("eve", signInSecret)
+	client := s.registerClient(testRedirect)
+	f := consentForm(s.consent(cookie, client, testRedirect, "").body)
+	f.Set("decision", "allow")
+	f.Set("admin", "yes")
+	loc, _ := url.Parse(s.answer(cookie, f, s.srv.URL).header.Get("Location"))
+	m := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "code_verifier": {testVerifier}, "client_id": {client}}).json(t)
+	access := m["access_token"].(string)
+	if !s.adminTool(access) {
+		t.Fatal("no admin to start with")
+	}
+	s.roles.setTeams("eve", []string{}) // a later sign-in finds eve outside the team
+	s.roles.dropTeams("eve")            // and the cache forgets (it expired, or the server restarted)
+	if s.adminTool(access) {
+		t.Error("the old team membership came back")
+	}
+	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := again.identify(access); !ok || len(id.Teams) != 0 {
+		t.Errorf("after a restart: %v %+v", ok, id.Teams)
+	}
+}
+
+// What a sign-in was allowed under still holds: a new session secret, another org or a callback no longer listed
+// ends it, and a shorter life applies to it.
+func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	in := s.signInAs("bob", nil)
+	reload := func(change func(*GitHubOAuthConfig)) *mcpAuthorizer {
+		cfg := *s.cfg
+		change(&cfg)
+		az, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, s.archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return az
+	}
+	if _, ok := reload(func(c *GitHubOAuthConfig) { c.SessionSecret = strings.Repeat("n", 40) }).identify(in.access); ok {
+		t.Error("it survived a new session secret")
+	}
+	if _, ok := reload(func(*GitHubOAuthConfig) {}).identify(in.access); !ok {
+		t.Fatal("unchanged settings ended it")
+	}
+	short := reload(func(c *GitHubOAuthConfig) { c.MCPSignInTTL = time.Hour })
+	short.now = func() time.Time { return time.Now().Add(61 * time.Minute) }
+	short.mu.Lock()
+	for _, g := range short.grants {
+		if g.Expires > g.SignedIn+3600 {
+			t.Errorf("a shorter life did not apply: %d", g.Expires-g.SignedIn)
+		}
+	}
+	short.mu.Unlock()
+	if _, ok := reload(func(c *GitHubOAuthConfig) { c.Org = "other-org" }).identify(in.access); ok {
+		t.Error("it survived another org")
+	}
+	if n := rowCount(t, s.archive, `SELECT COUNT(*) FROM mcp_grants`); n != 0 {
+		t.Errorf("%d ended sign-ins still stored", n)
+	}
+}
+
+// Junk sent to the sign-in's other endpoints must not use up anybody's refresh or consent.
+func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	in := s.signInAs("bob", nil)
+	for i := 0; i < 3*mcpRateBurst; i++ {
+		s.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"egor_junk"}})
+		s.do("GET", "/authorize?junk=1", "", nil)
+		s.do("POST", "/register", `{}`, nil)
+	}
+	if r := s.refresh(in); r.status != 200 {
+		t.Errorf("a real refresh after the flood = %d %s", r.status, r.body)
+	}
+	if r := s.consent(s.session("bob"), "mcpc-known", testRedirect, ""); r.status != 200 {
+		t.Errorf("a real consent page after the flood = %d", r.status)
+	}
+}
+
+// The page shows the whole address the code goes to.
+func TestMCPSignInConsentShowsTheFullAddress(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	uri := "https://www.cursor.com/agents/mcp/oauth/callback"
+	page := s.consent(s.session("bob"), s.registerClient(uri), uri, "")
+	if page.status != 200 || !strings.Contains(page.body, "<dd>"+uri+"</dd>") || !strings.Contains(page.body, "30 days") {
+		t.Errorf("page = %d %s", page.status, page.body)
 	}
 }

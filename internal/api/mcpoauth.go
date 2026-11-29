@@ -10,13 +10,15 @@
 //     the flow, and a hosted client's callback would receive access under somebody else's request.
 //   - A token names the person, not what they may do: every request resolves their role bindings again, capped by
 //     what they allowed. Admin is never part of it unless they ticked it.
-//   - Tokens are random and ego keeps their hashes. An access token lives an hour. A refresh token is replaced at
-//     every use; one used twice ends the sign-in, as a copy of it exists. A sign-in ends after SignInTTL at the
+//   - Tokens are random and ego keeps their hashes, keyed with the session secret, so a new secret ends every
+//     sign-in. An access token lives an hour. A refresh token is replaced at every use and says, under the secret,
+//     which sign-in and which turn it is; an earlier turn presented again ends the sign-in, as a copy of it exists. A sign-in ends after SignInTTL at the
 //     latest. Org membership and teams are what they were at sign-in: until then an admin cuts a person off with
 //     a revocation (POST /api/admin/revocations, by subject), or by removing their role binding.
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -69,12 +71,11 @@ const (
 	maxMCPRedirectURIs  = 10
 	maxMCPRedirectBytes = 512
 	maxMCPClientName    = 100
-	maxMCPStateBytes    = 1024
+	maxMCPStateBytes    = 4096
 	maxMCPBodyBytes     = 16 << 10
-	// maxMCPSpent is how many replaced refresh tokens a sign-in remembers, to know one used twice. A client refreshes
-	// about once an hour, so this covers a sign-in's whole life.
-	maxMCPSpent = 1000
-	// mcpRateBurst requests per mcpRateWindow from one source to one public endpoint.
+	// mcpRateBurst registrations per mcpRateWindow from one source. Only registration is bounded this way: it is
+	// the one public call that keeps something, and a bound on the others would let one caller who shares an address
+	// with everyone (a gateway not named by --trusted-proxies) stop every sign-in and refresh.
 	mcpRateBurst  = 30
 	mcpRateWindow = time.Minute
 	maxMCPSources = 10000
@@ -103,13 +104,20 @@ type mcpGrant struct {
 	Cap        Role     `json:"cap"`
 	Teams      []string `json:"teams,omitempty"`
 	TeamsKnown bool     `json:"teamsKnown"`
-	SignedIn   int64    `json:"signedIn"`
-	Expires    int64    `json:"expires"`
+	// SessionIssued is when the browser session that allowed this began: a revocation of the person after that
+	// moment ends it, however late the code was traded.
+	SessionIssued int64 `json:"sessionIssued"`
+	SignedIn      int64 `json:"signedIn"`
+	Expires       int64 `json:"expires"`
+	// RedirectURI and Org are what the sign-in was allowed under: it ends when the server no longer allows them.
+	RedirectURI string `json:"redirectUri"`
+	Org         string `json:"org"`
 
-	AccessHash    string   `json:"accessHash"`
-	AccessExpires int64    `json:"accessExpires"`
-	RefreshHash   string   `json:"refreshHash"`
-	Spent         []string `json:"spent,omitempty"`
+	AccessHash    string `json:"accessHash"`
+	AccessExpires int64  `json:"accessExpires"`
+	RefreshHash   string `json:"refreshHash"`
+	// Turn counts the refreshes.
+	Turn int `json:"turn"`
 }
 
 func (g *mcpGrant) scope() string {
@@ -121,7 +129,7 @@ func (g *mcpGrant) scope() string {
 
 // asToken is the grant as the revocation list knows it: an admin revokes one by its id, or all of a person's by name.
 func (g *mcpGrant) asToken() authToken {
-	return authToken{ID: g.ID, Username: g.Username, IssuedAt: g.SignedIn}
+	return authToken{ID: g.ID, Username: g.Username, IssuedAt: g.SessionIssued}
 }
 
 type mcpClient struct {
@@ -131,7 +139,9 @@ type mcpClient struct {
 }
 
 type mcpCode struct {
-	grant       mcpGrant
+	grant mcpGrant
+	// sessionID is the browser session that allowed it: logging out before the code is traded cancels it.
+	sessionID   string
 	challenge   string
 	redirectURI string
 	expires     time.Time
@@ -145,6 +155,7 @@ type mcpRate struct {
 // mcpAuthorizer is the authorization server. A nil one means MCP sign-in is off.
 type mcpAuthorizer struct {
 	publicURL     string
+	org           string
 	secret        string
 	signInTTL     time.Duration
 	exactRedirect map[string]bool
@@ -176,7 +187,7 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 		uris = DefaultMCPRedirectURIs
 	}
 	a := &mcpAuthorizer{
-		publicURL: cfg.PublicURL, secret: cfg.SessionSecret, signInTTL: ttl, exactRedirect: map[string]bool{},
+		publicURL: cfg.PublicURL, org: cfg.Org, secret: cfg.SessionSecret, signInTTL: ttl, exactRedirect: map[string]bool{},
 		revoked: revoked, roles: roles, proxies: proxies, archive: archive, now: time.Now,
 		clients: map[string]mcpClient{}, codes: map[string]mcpCode{}, rates: map[string]*mcpRate{}, grants: map[string]*mcpGrant{},
 	}
@@ -195,13 +206,47 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 		if err != nil {
 			return nil, err
 		}
+		var dropped []string
 		for _, g := range rows {
-			if g.Expires > a.now().Unix() {
-				a.grants[g.ID] = g
+			// A shorter --mcp-signin-ttl, another org or a callback no longer listed applies to old sign-ins too.
+			g.Expires = min(g.Expires, g.SignedIn+int64(ttl/time.Second))
+			g.AccessExpires = min(g.AccessExpires, g.Expires)
+			if g.Expires <= a.now().Unix() || g.Org != cfg.Org || !a.redirectAllowed(g.RedirectURI) {
+				dropped = append(dropped, g.ID)
+				continue
+			}
+			a.grants[g.ID] = g
+		}
+		if len(dropped) > 0 {
+			if err := archive.saveMCPGrant(nil, dropped); err != nil {
+				return nil, err
 			}
 		}
 	}
+	roles.setOnTeams(a.learnTeams)
 	return a, nil
+}
+
+// learnTeams puts newly read team memberships into the person's sign-ins, so what a client holds never goes back to
+// teams they have since left.
+func (a *mcpAuthorizer) learnTeams(username string, teams []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range a.grants {
+		if !strings.EqualFold(g.Username, username) || (g.TeamsKnown && slices.Equal(g.Teams, teams)) {
+			continue
+		}
+		g.Teams, g.TeamsKnown = slices.Clone(teams), true
+		if err := a.saveLocked(g, nil); err != nil {
+			logx.Errorf("mcp sign-in: %v", err)
+		}
+	}
+	for k, c := range a.codes {
+		if strings.EqualFold(c.grant.Username, username) {
+			c.grant.Teams, c.grant.TeamsKnown = slices.Clone(teams), true
+			a.codes[k] = c
+		}
+	}
 }
 
 // register adds the sign-in's public endpoints to mux. None of them is behind the login: a client uses them to get
@@ -214,13 +259,14 @@ func (a *mcpAuthorizer) register(mux *http.ServeMux) {
 		mux.HandleFunc(p, a.serverMetadata)
 	}
 	mux.HandleFunc("/register", a.limited(a.handleRegister))
-	mux.HandleFunc("/authorize", a.limited(a.handleAuthorize))
-	mux.HandleFunc("/token", a.limited(a.handleToken))
+	mux.HandleFunc("/authorize", a.handleAuthorize)
+	mux.HandleFunc("/token", a.handleToken)
 }
 
-// challenge is the WWW-Authenticate of a 401 on /mcp: where a client learns how to sign in.
+// challenge is the WWW-Authenticate of a 401 on /mcp without a token: where a client learns how to sign in. It is
+// worded as the Triage core words it, which the MCP apps in use sign in with.
 func (a *mcpAuthorizer) challenge() string {
-	return `Bearer realm="` + a.publicURL + `", resource_metadata="` + a.publicURL + protectedResource + mcpPath + `"`
+	return `Bearer realm="` + a.publicURL + `", resource_metadata_uri="` + a.publicURL + authServerMetadata + `"`
 }
 
 // gate lets an access token of this server through to direct, the role-resolving handler, and everything else to
@@ -234,7 +280,7 @@ func (a *mcpAuthorizer) gate(direct, next http.Handler) http.Handler {
 		if ok && strings.HasPrefix(token, mcpAccessPrefix) {
 			id, found := a.identify(token)
 			if !found {
-				w.Header().Set("WWW-Authenticate", a.challenge()+`, error="invalid_token"`)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+a.publicURL+`", error="invalid_token"`)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
 				return
 			}
@@ -247,7 +293,7 @@ func (a *mcpAuthorizer) gate(direct, next http.Handler) http.Handler {
 
 // identify is the person an access token stands for.
 func (a *mcpAuthorizer) identify(token string) (identity, bool) {
-	hash := tokenHash(token)
+	hash := a.hash(token)
 	a.mu.Lock()
 	var g mcpGrant
 	found := false
@@ -348,10 +394,13 @@ func (a *mcpAuthorizer) serverMetadata(w http.ResponseWriter, r *http.Request) {
 
 // ─── where a client may be sent back to ────────────────────────────────────
 
-var customScheme = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
-
-// refusedSchemes never name a native app: the browser itself would act on them.
-var refusedSchemes = []string{"http", "https", "javascript", "data", "file", "vbscript", "blob", "about", "ftp", "ws", "wss", "filesystem", "view-source", "chrome", "mailto", "tel", "sms"}
+// A native app's own scheme is one of these editors', or a reverse domain name (RFC 8252 section 7.1). Any other
+// scheme could be one that opens the web address written after it (a browser's own "open this page" schemes do), which
+// would send the code to whoever holds that address.
+var (
+	nativeSchemes     = []string{"claude", "cursor", "vscode", "vscode-insiders", "windsurf", "zed"}
+	reverseDomainName = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$`)
+)
 
 func isLoopbackHost(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
 
@@ -368,11 +417,13 @@ func exactRedirectKey(raw string) (string, bool) {
 // redirectAllowed reports whether a code may be sent to raw: a loopback listener on the person's own device
 // (RFC 8252), a native app's own URI scheme, or a listed https URL. Any other web address could be anybody's.
 func (a *mcpAuthorizer) redirectAllowed(raw string) bool {
-	if len(raw) > maxMCPRedirectBytes || strings.ContainsAny(raw, " \t\r\n\"'<>\\;,") {
+	// Printable ASCII only: a letter that merely looks like another, or folds to it, is another host.
+	if len(raw) > maxMCPRedirectBytes || strings.ContainsAny(raw, " \"'<>\\;,") ||
+		strings.ContainsFunc(raw, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") {
+	if err != nil || u.Opaque != "" || u.Fragment != "" || u.User != nil || strings.Contains(raw, "#") {
 		return false
 	}
 	switch {
@@ -382,7 +433,7 @@ func (a *mcpAuthorizer) redirectAllowed(raw string) bool {
 		key, ok := exactRedirectKey(raw)
 		return ok && a.exactRedirect[key]
 	}
-	return customScheme.MatchString(u.Scheme) && !slices.Contains(refusedSchemes, u.Scheme)
+	return slices.Contains(nativeSchemes, u.Scheme) || reverseDomainName.MatchString(u.Scheme)
 }
 
 // sameRedirect reports whether presented is the registered URI. A native client listens on a new port every time,
@@ -469,7 +520,7 @@ func (a *mcpAuthorizer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"client_id": id, "client_id_issued_at": now.Unix(), "client_name": name, "redirect_uris": req.RedirectURIs,
 		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"},
-		"response_types": []string{"code"},
+		"response_types": []string{"code"}, "scope": scopeMCPRead + " " + scopeMCPWrite,
 	})
 }
 
@@ -493,7 +544,7 @@ func (a *mcpAuthorizer) parseAuthRequest(q url.Values) (mcpAuthRequest, string) 
 		return req, "this app may not be sent back to that address (redirect_uri)"
 	case q.Get("response_type") != "code":
 		return req, "only response_type=code is supported"
-	case q.Get("code_challenge_method") != "S256" || len(req.Challenge) < 43 || len(req.Challenge) > 128:
+	case q.Get("code_challenge_method") != "S256" || req.Challenge == "" || len(req.Challenge) > 128:
 		return req, "PKCE with an S256 code_challenge is required"
 	case len(req.State) > maxMCPStateBytes || len(req.Scope) > maxMCPStateBytes:
 		return req, "state or scope is too long"
@@ -544,6 +595,7 @@ var mcpConsentTemplate = template.Must(template.New("consent").Parse(mcpConsentH
 
 type mcpConsentPage struct {
 	Username, ClientName, Destination     string
+	LastsAtMost                           string
 	CanWrite, CanAdmin                    bool
 	ClientID, RedirectURI, State, Scope   string
 	Challenge, Resource, Expires, Confirm string
@@ -551,30 +603,30 @@ type mcpConsentPage struct {
 
 // consentProof binds a consent answer to the session that was shown the page and to exactly what it showed.
 func (a *mcpAuthorizer) consentProof(session authToken, req mcpAuthRequest, expires string) string {
-	mac := hmac.New(sha256.New, []byte(a.secret))
-	for _, v := range []string{"ego-mcp-consent", session.ID, req.ClientID, req.RedirectURI, req.State, req.Challenge, req.Scope, req.Resource, expires} {
-		mac.Write([]byte(strconv.Itoa(len(v)) + ":" + v))
-	}
-	return hex.EncodeToString(mac.Sum(nil))
+	return a.mac("ego-mcp-consent", session.ID, req.ClientID, req.RedirectURI, req.State, req.Challenge, req.Scope, req.Resource, expires)
 }
 
-// destination names where the code goes, for the person to read, and the CSP source that lets the form's redirect
-// get there.
-func destination(redirectURI string) (shown, source string) {
+// lasting says a sign-in's longest life in words.
+func lasting(d time.Duration) string {
+	if d >= 48*time.Hour {
+		return strconv.Itoa(int(d/(24*time.Hour))) + " days"
+	}
+	return strconv.Itoa(int(d/time.Hour)) + " hours"
+}
+
+// destination names where the code goes, for the person to read.
+func destination(redirectURI string) string {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
-		return redirectURI, ""
+		return redirectURI
 	}
 	switch {
 	case isLoopbackHost(u.Hostname()):
-		if strings.Contains(u.Hostname(), ":") {
-			return "an app on this computer", u.Scheme + ":" // a CSP source cannot name an IPv6 address.
-		}
-		return "an app on this computer (" + u.Host + ")", u.Scheme + "://" + u.Host
+		return "an app on this computer (" + u.Host + ")"
 	case u.Scheme == "https":
-		return u.Host, "https://" + u.Host
+		return u.Host
 	}
-	return "the app that opens " + u.Scheme + ": links on this device", u.Scheme + ":"
+	return "the app that opens " + u.Scheme + ": links on this device"
 }
 
 func (a *mcpAuthorizer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -609,10 +661,10 @@ func (a *mcpAuthorizer) showConsent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no access: no role binding covers you; ask an admin to add you or your team", http.StatusForbidden)
 		return
 	}
-	shown, source := destination(req.RedirectURI)
+	shown := destination(req.RedirectURI)
 	expires := strconv.FormatInt(a.now().Add(mcpConsentTTL).Unix(), 10)
 	page := mcpConsentPage{
-		Username: session.Username, ClientName: req.ClientName, Destination: shown,
+		Username: session.Username, ClientName: req.ClientName, Destination: shown, LastsAtMost: lasting(a.signInTTL),
 		CanWrite: info.Role.rank() >= RoleMember.rank() && req.asked() == RoleMember,
 		CanAdmin: info.IsAdmin && req.asked() == RoleMember,
 		ClientID: req.ClientID, RedirectURI: req.RedirectURI, State: req.State, Scope: req.Scope,
@@ -622,8 +674,9 @@ func (a *mcpAuthorizer) showConsent(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	// The answer redirects to the client, and a form's redirect is held to form-action too.
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+source+"; frame-ancestors 'none'; base-uri 'none'")
+	// No form-action: the answer redirects to the client, and a browser holds that redirect, and any the client's own
+	// address makes after it, to the directive. The page has no script and one form, whose address is this server.
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	if err := mcpConsentTemplate.Execute(w, page); err != nil {
 		logx.Warnf("mcp sign-in: writing the consent page: %v", err)
 	}
@@ -694,16 +747,16 @@ func (a *mcpAuthorizer) answerConsent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many sign-ins in progress; try again shortly", http.StatusServiceUnavailable)
 		return
 	}
-	a.codes[tokenHash(code)] = mcpCode{
-		grant:     mcpGrant{ClientID: req.ClientID, ClientName: req.ClientName, Username: session.Username, Cap: ceiling, Teams: teams, TeamsKnown: known},
-		challenge: req.Challenge, redirectURI: req.RedirectURI, expires: now.Add(mcpCodeTTL),
+	a.codes[a.hash(code)] = mcpCode{
+		grant: mcpGrant{ClientID: req.ClientID, ClientName: req.ClientName, Username: session.Username, Cap: ceiling, Teams: teams,
+			TeamsKnown: known, SessionIssued: session.IssuedAt, RedirectURI: req.RedirectURI, Org: a.org},
+		sessionID: session.ID, challenge: req.Challenge, redirectURI: req.RedirectURI, expires: now.Add(mcpCodeTTL),
 	}
 	a.mu.Unlock()
 	answer.Set("code", code)
 	target.RawQuery = answer.Encode()
-	host, _ := destination(req.RedirectURI)
 	auditLog(withIdentity(r.Context(), identity{Username: session.Username, Kind: tokenKindSession}), "mcp.connect",
-		"client", req.ClientName, "to", host, "access", string(ceiling))
+		"client", req.ClientName, "to", destination(req.RedirectURI), "access", string(ceiling))
 	http.Redirect(w, r, target.String(), http.StatusSeeOther)
 }
 
@@ -717,13 +770,19 @@ func randomSecret(prefix string) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(buf)
 }
 
-func tokenHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
+// hash is a token or code as it is kept: keyed with the session secret, so replacing the secret ends them all.
+func (a *mcpAuthorizer) hash(token string) string { return a.mac("ego-mcp-token", token) }
+
+func (a *mcpAuthorizer) mac(parts ...string) string {
+	mac := hmac.New(sha256.New, []byte(a.secret))
+	for _, v := range parts {
+		mac.Write([]byte(strconv.Itoa(len(v)) + ":" + v))
+	}
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func pkceMatches(verifier, challenge string) bool {
-	if len(verifier) < 43 || len(verifier) > 128 {
+	if verifier == "" || len(verifier) > 128 {
 		return false
 	}
 	sum := sha256.Sum256([]byte(verifier))
@@ -757,7 +816,7 @@ func (a *mcpAuthorizer) handleToken(w http.ResponseWriter, r *http.Request) {
 
 func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 	invalid := func(why string) { oauthError(w, http.StatusBadRequest, "invalid_grant", why) }
-	key := tokenHash(form.Get("code"))
+	key := a.hash(form.Get("code"))
 	a.mu.Lock()
 	c, found := a.codes[key]
 	delete(a.codes, key) // single use, whatever comes of it.
@@ -768,7 +827,9 @@ func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 		invalid("the code is invalid or expired")
 	case !pkceMatches(form.Get("code_verifier"), c.challenge):
 		invalid("PKCE verification failed")
-	case form.Get("client_id") != c.grant.ClientID:
+	// PKCE binds the code to whoever asked for it; a request that leaves client_id out is not refused, one that
+	// names another is.
+	case form.Get("client_id") != "" && form.Get("client_id") != c.grant.ClientID:
 		invalid("client_id does not match the code")
 	case form.Get("redirect_uri") != "" && form.Get("redirect_uri") != c.redirectURI:
 		invalid("redirect_uri does not match the code")
@@ -777,13 +838,13 @@ func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 		g.ID = newRandomID("mcpg")
 		g.SignedIn = now.Unix()
 		g.Expires = now.Add(a.signInTTL).Unix()
-		if a.revoked.revoked(g.asToken()) {
+		if a.revoked.revoked(g.asToken()) || a.revoked.revoked(authToken{ID: c.sessionID, Username: g.Username, IssuedAt: g.SessionIssued}) {
 			invalid("access was revoked")
 			return
 		}
 		a.mu.Lock()
 		dropped := a.makeRoomLocked(g.Username, now)
-		access, refresh := rotateLocked(&g, now)
+		access, refresh := a.rotateLocked(&g, now)
 		a.grants[g.ID] = &g
 		err := a.saveLocked(&g, dropped)
 		if err != nil {
@@ -795,6 +856,9 @@ func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 			oauthError(w, http.StatusInternalServerError, "server_error", "cannot issue a token")
 			return
 		}
+		// The id here is what a revocation of this one sign-in names.
+		auditLog(withIdentity(context.Background(), identity{Username: g.Username, Kind: identityMCPOAuth}), "mcp.signin",
+			"signInId", g.ID, "client", g.ClientName, "to", destination(g.RedirectURI), "access", string(g.Cap))
 		writeTokens(w, &g, access, refresh, now)
 	}
 }
@@ -803,25 +867,14 @@ func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 func (a *mcpAuthorizer) refresh(w http.ResponseWriter, form url.Values) {
 	invalid := func(why string) { oauthError(w, http.StatusBadRequest, "invalid_grant", why) }
 	presented := form.Get("refresh_token")
-	if !strings.HasPrefix(presented, mcpRefreshPrefix) {
-		invalid("not a refresh token")
+	id, turn, ok := a.readRefresh(presented)
+	if !ok {
+		invalid("the refresh token is invalid or expired")
 		return
 	}
-	hash := tokenHash(presented)
 	now := a.now()
 	a.mu.Lock()
-	var g *mcpGrant
-	reused := false
-	for _, have := range a.grants {
-		if have.RefreshHash == hash {
-			g = have
-			break
-		}
-		if slices.Contains(have.Spent, hash) {
-			g, reused = have, true
-			break
-		}
-	}
+	g := a.grants[id]
 	if g == nil {
 		a.mu.Unlock()
 		invalid("the refresh token is invalid or expired")
@@ -833,16 +886,22 @@ func (a *mcpAuthorizer) refresh(w http.ResponseWriter, form url.Values) {
 		invalid("client_id does not match the refresh token")
 		return
 	}
+	// end removes the sign-in. It is revoked as well, so it stays ended if removing the row fails.
 	end := func(why string) {
 		delete(a.grants, g.ID)
 		if err := a.saveLocked(nil, []string{g.ID}); err != nil {
 			logx.Errorf("mcp sign-in: %v", err)
 		}
 		a.mu.Unlock()
+		if a.revoked != nil {
+			if err := a.revoked.RevokeToken(g.ID, g.Expires); err != nil {
+				logx.Errorf("mcp sign-in: recording the end of a sign-in: %v", err)
+			}
+		}
 		invalid(why)
 	}
 	switch {
-	case reused:
+	case turn != g.Turn || a.hash(presented) != g.RefreshHash:
 		logx.Warnf("mcp sign-in: a refresh token was used twice; the sign-in %s is ended", g.ID)
 		end("this refresh token was already used: sign in again")
 		return
@@ -853,20 +912,30 @@ func (a *mcpAuthorizer) refresh(w http.ResponseWriter, form url.Values) {
 		end("access was revoked")
 		return
 	}
-	teams, known := a.roles.getTeams(g.Username)
+	snapshot := *g
+	a.mu.Unlock()
+
+	// Roles are asked without the lock: the role store calls back into learnTeams.
+	teams, known := a.roles.getTeams(snapshot.Username)
 	if !known {
-		teams, known = g.Teams, g.TeamsKnown
+		teams, known = snapshot.Teams, snapshot.TeamsKnown
 	}
-	if info := a.roles.EffectiveRole(g.Username, teams, known); !info.Unresolved && info.Role == RoleNone {
+	info := a.roles.EffectiveRole(snapshot.Username, teams, known)
+
+	a.mu.Lock()
+	g = a.grants[id]
+	if g == nil || g.Turn != turn || g.RefreshHash != snapshot.RefreshHash {
+		a.mu.Unlock()
+		invalid("the refresh token is invalid or expired")
+		return
+	}
+	if !info.Unresolved && info.Role == RoleNone {
 		end("this account no longer has access")
 		return
 	}
 	updated := *g
-	updated.Spent = append(slices.Clone(g.Spent), g.RefreshHash)
-	if len(updated.Spent) > maxMCPSpent {
-		updated.Spent = updated.Spent[len(updated.Spent)-maxMCPSpent:]
-	}
-	access, refresh := rotateLocked(&updated, now)
+	updated.Turn++
+	access, refresh := a.rotateLocked(&updated, now)
 	if err := a.saveLocked(&updated, nil); err != nil {
 		a.mu.Unlock()
 		logx.Errorf("mcp sign-in: %v", err)
@@ -879,11 +948,29 @@ func (a *mcpAuthorizer) refresh(w http.ResponseWriter, form url.Values) {
 }
 
 // rotateLocked gives g new tokens, never outliving the sign-in.
-func rotateLocked(g *mcpGrant, now time.Time) (access, refresh string) {
-	access, refresh = randomSecret(mcpAccessPrefix), randomSecret(mcpRefreshPrefix)
-	g.AccessHash, g.RefreshHash = tokenHash(access), tokenHash(refresh)
+func (a *mcpAuthorizer) rotateLocked(g *mcpGrant, now time.Time) (access, refresh string) {
+	access = randomSecret(mcpAccessPrefix)
+	refresh = a.newRefresh(g.ID, g.Turn)
+	g.AccessHash, g.RefreshHash = a.hash(access), a.hash(refresh)
 	g.AccessExpires = min(now.Add(mcpAccessTTL).Unix(), g.Expires)
 	return access, refresh
+}
+
+// newRefresh is a refresh token: the sign-in and turn it belongs to, a random part, and the server's mark over the
+// three. The mark is what lets an old turn be known for a used one however long ago it was.
+func (a *mcpAuthorizer) newRefresh(id string, turn int) string {
+	n, nonce := strconv.Itoa(turn), randomSecret("")
+	return mcpRefreshPrefix + id + "~" + n + "~" + nonce + "~" + a.mac("ego-mcp-refresh", id, n, nonce)
+}
+
+func (a *mcpAuthorizer) readRefresh(token string) (id string, turn int, ok bool) {
+	rest, found := strings.CutPrefix(token, mcpRefreshPrefix)
+	parts := strings.Split(rest, "~")
+	if !found || len(parts) != 4 || !hmac.Equal([]byte(parts[3]), []byte(a.mac("ego-mcp-refresh", parts[0], parts[1], parts[2]))) {
+		return "", 0, false
+	}
+	turn, err := strconv.Atoi(parts[1])
+	return parts[0], turn, err == nil
 }
 
 // makeRoomLocked drops expired sign-ins, and the person's oldest past the bound, and returns their ids.

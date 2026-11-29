@@ -400,9 +400,11 @@ an admin can also tick **admin tools**, which are otherwise left out.
 - An access token lasts an hour and is renewed by the app. A sign-in ends after 30 days at most
   (`--mcp-signin-ttl`).
 - Org membership and teams are those read when you signed in. To cut somebody off before the sign-in ends, remove
-  their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. A single sign-in is revoked
-  by the id its `mcp.connect` audit line shows.
-- Apps on your own device (a `localhost` callback or the app's own URI scheme) may sign in. A hosted app may only if
+  their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
+  with `{"tokenId":"<signInId>"}`, the id its `mcp.signin` audit line shows. Signing out of the web UI does not end
+  it. Replacing the session secret ends every sign-in.
+- Apps on your own device (a `localhost` callback, an editor's own scheme such as `cursor://` or `vscode://`, or a
+  reverse-domain scheme such as `com.example.app:`) may sign in. A hosted app may only if
   its callback is listed in `--mcp-redirect-uris`; by default Claude's connectors and Cursor's hosted agent (which
   Grok's connector uses) are.
 - `--no-mcp-signin` turns this off. The gateway must route `/.well-known/oauth-protected-resource`,
