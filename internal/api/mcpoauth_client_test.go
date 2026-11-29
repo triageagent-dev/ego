@@ -11,7 +11,7 @@ import (
 
 // A sign-in as a real client library does it, from nothing but the server's address: it finds out from the 401 and
 // the discovery documents, registers itself, sends the person to authorize, trades the code, calls tools and
-// refreshes. Only the person's clicks are played by the test.
+// refreshes. Only the person's signed-in browser is played by the test.
 func TestMCPSignInWithAClientLibrary(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	ctx := context.Background()
@@ -55,16 +55,10 @@ func TestMCPSignInWithAClientLibrary(t *testing.T) {
 	if err != nil || u.Path != "/authorize" {
 		t.Fatalf("authorization URL = %q, %v", authorize, err)
 	}
-	cookie := s.session("bob")
-	page := s.do("GET", "/authorize?"+u.RawQuery, "", map[string]string{"Cookie": cookie})
-	if page.status != 200 {
-		t.Fatalf("consent page = %d %s (asked %s)", page.status, page.body, u.RawQuery)
-	}
-	form := consentForm(page.body)
-	form.Set("decision", "allow")
-	back, err := url.Parse(s.answer(cookie, form, s.srv.URL).header.Get("Location"))
-	if err != nil {
-		t.Fatal(err)
+	page := s.do("GET", "/authorize?"+u.RawQuery, "", map[string]string{"Cookie": s.session("bob")})
+	back, err := url.Parse(page.header.Get("Location"))
+	if err != nil || page.status != 302 {
+		t.Fatalf("authorize = %d %s (asked %s)", page.status, page.body, u.RawQuery)
 	}
 	if err := oauth.ProcessAuthorizationResponse(ctx, back.Query().Get("code"), back.Query().Get("state"), verifier); err != nil {
 		t.Fatalf("trading the code: %v", err)

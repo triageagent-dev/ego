@@ -391,22 +391,20 @@ With GitHub sign-in configured, an MCP app needs only the address:
 claude mcp add --transport http ego https://ego.example.com/mcp   # then /mcp → Authenticate
 ```
 
-The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` and `/.well-known/oauth-protected-resource` say
-where, and it registers itself), your browser opens ego, and after the GitHub sign-in ego shows which app is asking
-and where your access will be sent. Nothing is granted until you press **Allow**. There you can limit it to reading;
-an admin can also tick **admin tools**, which are otherwise left out.
+The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` and `/.well-known/oauth-authorization-server` say
+where, and it registers itself) and opens ego in your browser. It works as the Triage core's sign-in does: with a
+signed-in browser the app is answered at once, with no further question; otherwise you are sent to the GitHub sign-in,
+and start the connection again from the app afterwards.
 
-- The app gets what your role bindings give you at the moment of each call, never more than you allowed.
+- The app acts as you: it gets what your role bindings give you at the moment of each call, admin included.
 - An access token lasts an hour and is renewed by the app. A sign-in ends after 30 days at most
   (`--mcp-signin-ttl`).
-- Org membership and teams are those read when you signed in. To cut somebody off before the sign-in ends, remove
+- Org membership and teams are those read at your last sign-in. To cut somebody off before the sign-in ends, remove
   their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
   with `{"tokenId":"<signInId>"}`, the id its `mcp.signin` audit line shows. Signing out of the web UI does not end
   it. Replacing the session secret ends every sign-in.
-- Apps on your own device (a `localhost` callback, an editor's own scheme such as `cursor://` or `vscode://`, or a
-  reverse-domain scheme such as `com.example.app:`) may sign in. A hosted app may only if
-  its callback is listed in `--mcp-redirect-uris`; by default Claude's connectors and Cursor's hosted agent (which
-  Grok's connector uses) are.
+- Apps on your own device (a `localhost` callback, or the app's own URI scheme with a host) may sign in. A hosted app
+  may only if its https callback is listed in `--mcp-redirect-uris`; none is by default.
 - `--no-mcp-signin` turns this off. The gateway must route `/.well-known/oauth-protected-resource`,
   `/.well-known/oauth-authorization-server`, `/register`, `/authorize` and `/token` to ego.
 
@@ -612,7 +610,7 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_SESSION_TTL` | `--session-ttl` | How long a browser session lasts before the user signs in again (default 8h, 5m to 24h). Org membership and teams are read at sign-in |
 | `EGO_NO_MCP_SIGNIN` | `--no-mcp-signin` | Do not let MCP apps sign a person in to `/mcp`; they need a token |
 | `EGO_MCP_SIGNIN_TTL` | `--mcp-signin-ttl` | How long such a sign-in lasts at most (default `720h`) |
-| `EGO_MCP_REDIRECT_URIS` | `--mcp-redirect-uris` | https callbacks of hosted MCP apps that may sign in (default: Claude's and Cursor's; `none`: no hosted app) |
+| `EGO_MCP_REDIRECT_URIS` | `--mcp-redirect-uris` | https callbacks of hosted MCP apps that may sign in, comma-separated (default: none) |
 | `EGO_NO_GITHUB_TOKENS` | `--no-github-tokens` | Refuse a raw GitHub access token on `/mcp` (accepted by default, whichever application it was issued to); MCP clients then need an API, delegate or sender token |
 | `EGO_ONLINE_CONFIG` | `--online-config` | Online evaluation config file |
 | `EGO_DECISION_URL`, `EGO_DECISION_MODEL`, `EGO_DECISION_MAX_STATE_BYTES` | (`ego run`: `--jev-model`) | The decision model behind the `jev_*` metrics; empty: the hosted default |

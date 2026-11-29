@@ -25,8 +25,7 @@ func originGuard(publicHost string, next http.Handler) http.Handler {
 }
 
 func mustCheckOrigin(r *http.Request) bool {
-	// An MCP client registers and trades its code here with no cookie to abuse, from wherever it runs. The consent
-	// answer, POST /authorize, does use the cookie and stays checked.
+	// An MCP client registers and trades its code here with no cookie to abuse, from wherever it runs.
 	if r.URL.Path == "/register" || r.URL.Path == "/token" {
 		return false
 	}

@@ -103,8 +103,8 @@ auth:
     enabled: true
     # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 720h).
     ttl: ""
-    # -- https callbacks of hosted MCP clients, compared exactly (--mcp-redirect-uris; empty: Claude's and Cursor's;
-    # ["none"]: no hosted client). Apps on the person's own device may always sign in.
+    # -- https callbacks of hosted MCP clients, compared exactly (--mcp-redirect-uris; empty: no hosted client). Apps
+    # on the person's own device may always sign in.
     redirectURIs: []
   githubOrg: ""
   publicUrl: ""

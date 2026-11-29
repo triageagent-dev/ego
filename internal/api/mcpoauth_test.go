@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +51,8 @@ func newSignInServer(t *testing.T, bindings ...RoleBinding) *signInServer {
 	var handler http.Handler
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(s.srv.Close)
-	s.cfg = &GitHubOAuthConfig{ClientID: "gh", ClientSecret: "ghs", Org: "acme", SessionSecret: signInSecret, PublicURL: s.srv.URL}
+	s.cfg = &GitHubOAuthConfig{ClientID: "gh", ClientSecret: "ghs", Org: "acme", SessionSecret: signInSecret, PublicURL: s.srv.URL,
+		MCPRedirectURIs: []string{hostedRedirect}}
 	if s.az, err = newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, archive); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,11 @@ func challengeOf(v string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-const testRedirect = "http://localhost:33123/callback"
+const (
+	testRedirect = "http://localhost:33123/callback"
+	// hostedRedirect stands for a hosted app's callback that the operator listed.
+	hostedRedirect = "https://app.example/mcp/callback"
+)
 
 func (s *signInServer) registerClient(redirect string) string {
 	s.t.Helper()
@@ -131,31 +135,21 @@ func authQuery(client, redirect, scope string) url.Values {
 	return q
 }
 
-var hiddenField = regexp.MustCompile(`name="([a-z_]+)" value="([^"]*)"`)
-
-// consentForm is the form of the consent page as a browser would send it back.
-func consentForm(page string) url.Values {
-	f := url.Values{}
-	for _, m := range hiddenField.FindAllStringSubmatch(page, -1) {
-		if strings.Contains(page, `type="hidden" name="`+m[1]+`"`) {
-			f.Set(m[1], strings.ReplaceAll(strings.ReplaceAll(m[2], "&amp;", "&"), "&#43;", "+"))
-		}
-	}
-	return f
-}
-
-func (s *signInServer) consent(cookie, client, redirect, scope string) reply {
+// authorize is the browser arriving at /authorize with the session cookie.
+func (s *signInServer) authorize(cookie, client, redirect, scope string) reply {
 	s.t.Helper()
 	return s.do("GET", "/authorize?"+authQuery(client, redirect, scope).Encode(), "", map[string]string{"Cookie": cookie})
 }
 
-func (s *signInServer) answer(cookie string, form url.Values, origin string) reply {
+// codeFor signs user in as far as the code.
+func (s *signInServer) codeFor(cookie, client string) string {
 	s.t.Helper()
-	h := map[string]string{"Cookie": cookie, "Content-Type": "application/x-www-form-urlencoded"}
-	if origin != "" {
-		h["Origin"] = origin
+	r := s.authorize(cookie, client, testRedirect, "")
+	loc, err := url.Parse(r.header.Get("Location"))
+	if err != nil || r.status != http.StatusFound || loc.Query().Get("code") == "" || loc.Query().Get("state") != "st-1" {
+		s.t.Fatalf("authorize = %d %q %s", r.status, r.header.Get("Location"), r.body)
 	}
-	return s.do("POST", "/authorize", form.Encode(), h)
+	return loc.Query().Get("code")
 }
 
 func (s *signInServer) token(form url.Values) reply {
@@ -165,26 +159,12 @@ func (s *signInServer) token(form url.Values) reply {
 
 type signIn struct{ client, access, refresh, scope string }
 
-// signInAs runs the whole flow for user; extra adds to the consent answer.
-func (s *signInServer) signInAs(user string, extra url.Values) signIn {
+// signInAs runs the whole flow for user.
+func (s *signInServer) signInAs(user string) signIn {
 	s.t.Helper()
-	cookie := s.session(user)
 	client := s.registerClient(testRedirect)
-	page := s.consent(cookie, client, testRedirect, "")
-	if page.status != 200 {
-		s.t.Fatalf("consent page = %d %s", page.status, page.body)
-	}
-	form := consentForm(page.body)
-	form.Set("decision", "allow")
-	for k, v := range extra {
-		form[k] = v
-	}
-	r := s.answer(cookie, form, s.srv.URL)
-	loc, err := url.Parse(r.header.Get("Location"))
-	if err != nil || r.status != http.StatusSeeOther || loc.Query().Get("code") == "" || loc.Query().Get("state") != "st-1" {
-		s.t.Fatalf("consent answer = %d %q %s", r.status, r.header.Get("Location"), r.body)
-	}
-	t := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "code_verifier": {testVerifier},
+	code := s.codeFor(s.session(user), client)
+	t := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier},
 		"client_id": {client}, "redirect_uri": {testRedirect}, "resource": {s.srv.URL + "/mcp"}})
 	if t.status != 200 || t.header.Get("Cache-Control") != "no-store" {
 		s.t.Fatalf("token = %d %s", t.status, t.body)
@@ -239,7 +219,7 @@ func TestMCPSignInDiscovery(t *testing.T) {
 
 func TestMCPSignInEndToEnd(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	in := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
 	if in.scope != "ego:mcp.read ego:mcp.write" || !strings.HasPrefix(in.access, "egoa_") {
 		t.Fatalf("sign-in = %+v", in)
 	}
@@ -281,7 +261,7 @@ func TestMCPSignInEndToEnd(t *testing.T) {
 
 func TestMCPSignInSurvivesARestartAndKeepsNoToken(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	in := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
 	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
 	if err != nil {
 		t.Fatal(err)
@@ -298,45 +278,11 @@ func TestMCPSignInSurvivesARestartAndKeepsNoToken(t *testing.T) {
 	}
 }
 
-func TestMCPSignInRolesAreCappedByWhatThePersonAllowed(t *testing.T) {
-	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "vic", Role: RoleViewer})
-	cookie := s.session("ann") // the bootstrap admin
-	page := s.consent(cookie, s.registerClient(testRedirect), testRedirect, "")
-	if !strings.Contains(page.body, `name="admin"`) || strings.Contains(page.body, `name="admin" value="yes" checked`) {
-		t.Errorf("an admin is offered admin tools, unticked: %s", page.body)
-	}
-	plain := s.signInAs("ann", nil)
-	if s.adminTool(plain.access) {
-		t.Error("an admin who did not tick admin tools got them")
-	}
-	full := s.signInAs("ann", url.Values{"admin": {"yes"}})
-	if !s.adminTool(full.access) {
-		t.Error("an admin who ticked admin tools did not get them")
-	}
-	read := s.signInAs("ann", url.Values{"access": {"read"}, "admin": {"yes"}})
-	if read.scope != "ego:mcp.read" || s.adminTool(read.access) {
-		t.Errorf("read only = %q", read.scope)
-	}
-	// Asking for admin does not make a viewer one.
-	viewer := s.signInAs("vic", url.Values{"admin": {"yes"}, "access": {"write"}})
-	if viewer.scope != "ego:mcp.read" || s.adminTool(viewer.access) {
-		t.Errorf("a viewer got %q", viewer.scope)
-	}
-	if id, ok := s.az.identify(viewer.access); !ok || id.Role != RoleViewer {
-		t.Errorf("a viewer's sign-in is capped at %v", id.Role)
-	}
-	// A client that asks only to read gets no write choice.
-	only := s.consent(s.session("ann"), s.registerClient(testRedirect), testRedirect, "ego:mcp.read")
-	if strings.Contains(only.body, `name="access"`) || strings.Contains(only.body, `name="admin"`) {
-		t.Errorf("a read-only request was offered more: %s", only.body)
-	}
-}
-
 func TestMCPSignInEndsWhenAccessDoes(t *testing.T) {
 	binding := RoleBinding{ID: "bob-binding", SubjectType: "user", Subject: "bob", Role: RoleMember}
 	t.Run("role binding removed", func(t *testing.T) {
 		s := newSignInServer(t, binding)
-		in := s.signInAs("bob", nil)
+		in := s.signInAs("bob")
 		if _, err := s.roles.Delete("bob-binding"); err != nil {
 			t.Fatal(err)
 		}
@@ -349,7 +295,7 @@ func TestMCPSignInEndsWhenAccessDoes(t *testing.T) {
 	})
 	t.Run("person revoked", func(t *testing.T) {
 		s := newSignInServer(t, binding)
-		in := s.signInAs("bob", nil)
+		in := s.signInAs("bob")
 		if err := s.revoked.RevokeSubject("bob", time.Now().Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +308,7 @@ func TestMCPSignInEndsWhenAccessDoes(t *testing.T) {
 	})
 	t.Run("sign-in too old", func(t *testing.T) {
 		s := newSignInServer(t, binding)
-		in := s.signInAs("bob", nil)
+		in := s.signInAs("bob")
 		s.now = s.now.Add(DefaultMCPSignInTTL + time.Minute)
 		if r := s.refresh(in); r.status != 400 {
 			t.Errorf("refresh = %d %s", r.status, r.body)
@@ -384,7 +330,7 @@ func TestMCPSignInHostedAppOrigin(t *testing.T) {
 	if r := call(nil); r.status != 401 || !strings.Contains(r.header.Get("WWW-Authenticate"), "resource_metadata_uri=") {
 		t.Errorf("without a token = %d %q", r.status, r.header.Get("WWW-Authenticate"))
 	}
-	in := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
 	if r := call(map[string]string{"Authorization": "Bearer " + in.access}); r.status != 200 {
 		t.Errorf("with the token = %d %s", r.status, r.body)
 	}
@@ -399,51 +345,53 @@ func TestMCPSignInHostedAppOrigin(t *testing.T) {
 func TestMCPSignInRedirects(t *testing.T) {
 	s := newSignInServer(t)
 	for uri, want := range map[string]bool{
-		"http://localhost:1234/cb":                             true,
-		"http://127.0.0.1:9/cb":                                true,
-		"http://[::1]:9/cb":                                    true,
-		"cursor://anysphere.cursor-mcp/oauth/callback":         true,
-		"com.example.app:/callback":                            true,
-		"https://claude.ai/api/mcp/auth_callback":              true,
-		"https://www.cursor.com/agents/mcp/oauth/callback":     true,
-		"https://evil.example/cb":                              false,
-		"https://claude.ai.evil.example/api/mcp/auth_callback": false,
-		"https://claude.ai/api/mcp/auth_callback?x=1":          false,
-		"https://claude.ai:444/api/mcp/auth_callback":          false,
-		"https://claude.ai/other":                              false,
-		"http://claude.ai/api/mcp/auth_callback":               false,
-		"http://localhost.evil.example/cb":                     false,
-		"http://localhost@evil.example/cb":                     false,
-		"javascript:alert(1)":                                  false,
-		"data:text/html,x":                                     false,
-		"http://localhost:1/cb#frag":                           false,
-		"/relative":                                            false,
-		"http://localhost:1/a;b":                               false,
-		// Schemes that open the web address written after them, in the opaque and in the host form.
-		"microsoft-edge:https://evil.example/cb":            false,
-		"googlechromes://evil.example/cb":                   false,
-		"x-safari-https://evil.example/cb":                  false,
-		"webcal://evil.example/cb":                          false,
-		"ftps://evil.example/cb":                            false,
-		"smb://evil.example/share":                          false,
-		"firefox://open-url?url=https%3A%2F%2Fevil.example": false,
-		"com.example.app:https://evil.example/cb":           false,
-		"vscode://anysphere.cursor-mcp/oauth/callback":      true,
-		// A letter that folds to a listed host's.
-		"https://claude.a\u0130/api/mcp/auth_callback": false,
+		"http://localhost:1234/cb":                      true,
+		"http://127.0.0.1:9/cb":                         true,
+		"https://localhost:9/cb":                        true,
+		"http://[::1]:9/cb":                             true,
+		"cursor://anysphere.cursor-mcp/oauth/callback":  true,
+		"some-editor://host/callback":                   true,
+		hostedRedirect:                                  true,
+		"https://evil.example/cb":                       false,
+		"https://app.example.evil.example/mcp/callback": false,
+		hostedRedirect + "?x=1":                         false,
+		"https://app.example:444/mcp/callback":          false,
+		"https://app.example/other":                     false,
+		"http://app.example/mcp/callback":               false,
+		"http://localhost.evil.example/cb":              false,
+		"http://localhost@evil.example/cb":              false,
+		"javascript:alert(1)":                           false,
+		"data:text/html,x":                              false,
+		"microsoft-edge:https://evil.example/cb":        false,
+		"com.example.app:/callback":                     false,
+		"http://localhost:1/cb#frag":                    false,
+		"/relative":                                     false,
+		// A letter that folds to a listed host's, as it is and percent-encoded.
+		"https://app.example\u0130/mcp/callback": false,
+		"https://app.exampl%C4%B0/mcp/callback":  false,
 	} {
 		if got := s.az.redirectAllowed(uri); got != want {
 			t.Errorf("redirectAllowed(%q) = %v", uri, got)
 		}
 	}
+	// Without settings no hosted app may sign in: the code lists none.
+	cfg := *s.cfg
+	cfg.MCPRedirectURIs = nil
+	bare, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bare.redirectAllowed(hostedRedirect) {
+		t.Error("a hosted callback was allowed with nothing listed")
+	}
 	// A registered client is sent only where it registered; on loopback the port may change.
 	client := s.registerClient(testRedirect)
 	cookie := s.session("ann")
-	if r := s.consent(cookie, client, "http://localhost:40000/callback", ""); r.status != 200 {
+	if r := s.authorize(cookie, client, "http://localhost:40000/callback", ""); r.status != 302 {
 		t.Errorf("another port = %d %s", r.status, r.body)
 	}
 	for _, other := range []string{"http://localhost:33123/other", "cursor://x/callback", "https://evil.example/cb"} {
-		if r := s.consent(cookie, client, other, ""); r.status != 400 || r.header.Get("Location") != "" {
+		if r := s.authorize(cookie, client, other, ""); r.status != 400 || r.header.Get("Location") != "" {
 			t.Errorf("%s = %d %q", other, r.status, r.header.Get("Location"))
 		}
 	}
@@ -453,68 +401,11 @@ func TestMCPSignInRedirects(t *testing.T) {
 	}
 }
 
-func TestMCPSignInConsentCannotBeForged(t *testing.T) {
-	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	cookie := s.session("bob")
-	client := s.registerClient(testRedirect)
-	page := s.consent(cookie, client, testRedirect, "")
-	// A visit grants nothing: no redirect, no code.
-	if page.header.Get("Location") != "" || strings.Contains(page.body, "egoc_") {
-		t.Fatal("a visit to /authorize issued a code")
-	}
-	csp := page.header.Get("Content-Security-Policy")
-	// No form-action: it would stop a redirect the app's own address makes after the answer.
-	if strings.Contains(csp, "form-action") || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.HasPrefix(csp, "default-src 'none';") {
-		t.Errorf("CSP = %q", csp)
-	}
-	good := consentForm(page.body)
-	good.Set("decision", "allow")
-	with := func(k, v string) url.Values {
-		f := url.Values{}
-		for key, val := range good {
-			f[key] = val
-		}
-		f.Set(k, v)
-		return f
-	}
-	if r := s.answer(cookie, good, "https://evil.example"); r.status != 403 {
-		t.Errorf("a cross-origin answer = %d", r.status)
-	}
-	for name, f := range map[string]url.Values{
-		"no proof":            with("confirm", ""),
-		"another challenge":   with("code_challenge", challengeOf(strings.Repeat("a", 50))),
-		"another destination": with("redirect_uri", "http://localhost:5/callback"),
-		"another state":       with("state", "st-2"),
-		"a longer life":       with("expires", "9999999999"),
-	} {
-		if r := s.answer(cookie, f, s.srv.URL); r.status != 400 || r.header.Get("Location") != "" {
-			t.Errorf("%s = %d %q", name, r.status, r.header.Get("Location"))
-		}
-	}
-	// Another person's session cannot answer with a proof made for bob's.
-	if r := s.answer(s.session("ann"), good, s.srv.URL); r.status != 400 {
-		t.Errorf("another session = %d", r.status)
-	}
-	s.now = s.now.Add(mcpConsentTTL + time.Second)
-	if r := s.answer(cookie, good, s.srv.URL); r.status != 400 {
-		t.Errorf("a page left open too long = %d", r.status)
-	}
-	s.now = s.now.Add(-mcpConsentTTL - time.Second)
-	r := s.answer(cookie, with("decision", "cancel"), s.srv.URL)
-	if loc, _ := url.Parse(r.header.Get("Location")); r.status != 303 || loc.Query().Get("error") != "access_denied" || loc.Query().Get("code") != "" {
-		t.Errorf("cancel = %d %q", r.status, r.header.Get("Location"))
-	}
-}
-
 func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	code := func() (string, string) {
-		cookie := s.session("bob")
 		client := s.registerClient(testRedirect)
-		f := consentForm(s.consent(cookie, client, testRedirect, "").body)
-		f.Set("decision", "allow")
-		loc, _ := url.Parse(s.answer(cookie, f, s.srv.URL).header.Get("Location"))
-		return loc.Query().Get("code"), client
+		return s.codeFor(s.session("bob"), client), client
 	}
 	form := func(c, client string) url.Values {
 		return url.Values{"grant_type": {"authorization_code"}, "code": {c}, "code_verifier": {testVerifier}, "client_id": {client}, "redirect_uri": {testRedirect}}
@@ -552,38 +443,6 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 	s.now = s.now.Add(mcpCodeTTL + time.Second)
 	if r := s.token(form(c, client)); r.status != 400 {
 		t.Errorf("an old code = %d", r.status)
-	}
-}
-
-func TestMCPSignInSendsThroughGitHubAndBack(t *testing.T) {
-	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	q := authQuery(s.registerClient(testRedirect), testRedirect, "").Encode()
-	r := s.do("GET", "/authorize?"+q, "", nil)
-	if r.status != 302 || r.header.Get("Location") != "/auth/login" {
-		t.Fatalf("signed out = %d %q", r.status, r.header.Get("Location"))
-	}
-	res := &http.Response{Header: r.header}
-	var next *http.Cookie
-	for _, c := range res.Cookies() {
-		if c.Name == oauthNextCookie {
-			next = c
-		}
-	}
-	if next == nil || !next.HttpOnly || !next.Secure {
-		t.Fatalf("no return cookie: %v", res.Cookies())
-	}
-	follow := func(value string) string {
-		req := httptest.NewRequest("GET", "/auth/callback", nil)
-		req.AddCookie(&http.Cookie{Name: oauthNextCookie, Value: value})
-		return nextAfterSignIn(httptest.NewRecorder(), req)
-	}
-	if got := follow(next.Value); got != "/authorize?"+q {
-		t.Errorf("after sign-in = %q", got)
-	}
-	for _, evil := range []string{"https://evil.example", "//evil.example/authorize?", "/authorize\r\nX: y", "/api/admin/roles", "/authorizeX"} {
-		if got := follow(base64.RawURLEncoding.EncodeToString([]byte(evil))); got != "/evals" {
-			t.Errorf("a return to %q was followed: %q", evil, got)
-		}
 	}
 }
 
@@ -637,13 +496,11 @@ func TestMCPSignInCodeDiesWithTheSession(t *testing.T) {
 			s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 			cookie := s.session("bob")
 			client := s.registerClient(testRedirect)
-			f := consentForm(s.consent(cookie, client, testRedirect, "").body)
-			f.Set("decision", "allow")
-			loc, _ := url.Parse(s.answer(cookie, f, s.srv.URL).header.Get("Location"))
+			code := s.codeFor(cookie, client)
 			cut(s, cookie)
 			// The code is traded in a later second than the revocation.
 			s.now = s.now.Add(30 * time.Second)
-			r := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "code_verifier": {testVerifier}, "client_id": {client}})
+			r := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier}, "client_id": {client}})
 			if r.status != 400 {
 				t.Errorf("trading the code = %d %s", r.status, r.body)
 			}
@@ -654,7 +511,7 @@ func TestMCPSignInCodeDiesWithTheSession(t *testing.T) {
 // An earlier refresh token ends the sign-in however many turns ago it was, and a forged one ends nothing.
 func TestMCPSignInAnyEarlierRefreshTokenIsReuse(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	first := s.signInAs("bob", nil)
+	first := s.signInAs("bob")
 	cur := first
 	for i := 0; i < 40; i++ {
 		m := s.refresh(cur).json(t)
@@ -679,8 +536,8 @@ func TestMCPSignInAnyEarlierRefreshTokenIsReuse(t *testing.T) {
 // One sign-in is cut off by the id the audit line shows.
 func TestMCPSignInRevokedByItsID(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	in := s.signInAs("bob", nil)
-	other := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
+	other := s.signInAs("bob")
 	id, ok := s.az.identify(in.access)
 	if !ok {
 		t.Fatal("not signed in")
@@ -704,11 +561,8 @@ func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
 	s.roles.setTeams("eve", []string{"acme/admins"})
 	cookie := sessionCookieName + "=" + mintSessionCookie("eve", signInSecret)
 	client := s.registerClient(testRedirect)
-	f := consentForm(s.consent(cookie, client, testRedirect, "").body)
-	f.Set("decision", "allow")
-	f.Set("admin", "yes")
-	loc, _ := url.Parse(s.answer(cookie, f, s.srv.URL).header.Get("Location"))
-	m := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "code_verifier": {testVerifier}, "client_id": {client}}).json(t)
+	code := s.codeFor(cookie, client)
+	m := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier}, "client_id": {client}}).json(t)
 	access := m["access_token"].(string)
 	if !s.adminTool(access) {
 		t.Fatal("no admin to start with")
@@ -731,7 +585,7 @@ func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
 // ends it, and a shorter life applies to it.
 func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	in := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
 	reload := func(change func(*GitHubOAuthConfig)) *mcpAuthorizer {
 		cfg := *s.cfg
 		change(&cfg)
@@ -767,7 +621,7 @@ func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 // Junk sent to the sign-in's other endpoints must not use up anybody's refresh or consent.
 func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	in := s.signInAs("bob", nil)
+	in := s.signInAs("bob")
 	for i := 0; i < 3*mcpRateBurst; i++ {
 		s.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"egor_junk"}})
 		s.do("GET", "/authorize?junk=1", "", nil)
@@ -776,17 +630,35 @@ func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
 	if r := s.refresh(in); r.status != 200 {
 		t.Errorf("a real refresh after the flood = %d %s", r.status, r.body)
 	}
-	if r := s.consent(s.session("bob"), "mcpc-known", testRedirect, ""); r.status != 200 {
-		t.Errorf("a real consent page after the flood = %d", r.status)
+	if r := s.authorize(s.session("bob"), "mcpc-known", testRedirect, ""); r.status != 302 {
+		t.Errorf("a real authorization after the flood = %d", r.status)
 	}
 }
 
-// The page shows the whole address the code goes to.
-func TestMCPSignInConsentShowsTheFullAddress(t *testing.T) {
-	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
-	uri := "https://www.cursor.com/agents/mcp/oauth/callback"
-	page := s.consent(s.session("bob"), s.registerClient(uri), uri, "")
-	if page.status != 200 || !strings.Contains(page.body, "<dd>"+uri+"</dd>") || !strings.Contains(page.body, "30 days") {
-		t.Errorf("page = %d %s", page.status, page.body)
+// As with the Triage core: the app acts with the person's own role, admin included, and a browser that is not signed
+// in is sent to sign in with no return address kept.
+func TestMCPSignInActsAsThePerson(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember},
+		RoleBinding{SubjectType: "user", Subject: "vic", Role: RoleViewer})
+	admin := s.signInAs("ann") // the bootstrap admin
+	if admin.scope != "ego:mcp.read ego:mcp.write" || !s.adminTool(admin.access) {
+		t.Errorf("an admin's app = %q", admin.scope)
+	}
+	if member := s.signInAs("bob"); member.scope != "ego:mcp.read ego:mcp.write" || s.adminTool(member.access) {
+		t.Errorf("a member's app = %q", member.scope)
+	}
+	if viewer := s.signInAs("vic"); viewer.scope != "ego:mcp.read" || s.adminTool(viewer.access) {
+		t.Errorf("a viewer's app = %q", viewer.scope)
+	}
+	client := s.registerClient(testRedirect)
+	if r := s.authorize(s.session("nobody"), client, testRedirect, ""); r.status != 403 || r.header.Get("Location") != "" {
+		t.Errorf("somebody with no role = %d %q", r.status, r.header.Get("Location"))
+	}
+	r := s.authorize("", client, testRedirect, "")
+	if r.status != 302 || r.header.Get("Location") != "/auth/login" || r.header.Get("Set-Cookie") != "" {
+		t.Errorf("signed out = %d %q %q", r.status, r.header.Get("Location"), r.header.Get("Set-Cookie"))
+	}
+	if r := s.do("POST", "/authorize", "", map[string]string{"Cookie": s.session("bob"), "Origin": s.srv.URL}); r.status != 405 {
+		t.Errorf("POST /authorize = %d", r.status)
 	}
 }

@@ -482,7 +482,7 @@ func serveCmd(args []string) error {
 	mcpSignInTTL := fs.Duration("mcp-signin-ttl", envDurationOrDefault("MCP_SIGNIN_TTL", api.DefaultMCPSignInTTL),
 		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); org membership and teams are those read when they signed in; falls back to EGO_MCP_SIGNIN_TTL")
 	mcpRedirectURIs := fs.String("mcp-redirect-uris", env("MCP_REDIRECT_URIS"),
-		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: "+strings.Join(api.DefaultMCPRedirectURIs, ",")+"; none: no hosted client). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
+		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: none). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
 	auditLog := fs.Bool("audit-log", envBool("AUDIT_LOG"),
 		"log the GitHub user name of every sign-in and refused sign-in; off by default so the log carries no user names; falls back to EGO_AUDIT_LOG=true")
 	onlineConfig := fs.String("online-config", env("ONLINE_CONFIG"),
@@ -518,11 +518,7 @@ func serveCmd(args []string) error {
 			return fmt.Errorf("--mcp-signin-ttl must be between %s and %s, got %s", api.MinMCPSignInTTL, api.MaxMCPSignInTTL, *mcpSignInTTL)
 		}
 		githubOAuth.MCPSignInTTL = *mcpSignInTTL
-		switch v := strings.TrimSpace(*mcpRedirectURIs); v {
-		case "":
-		case "none":
-			githubOAuth.MCPRedirectURIs = []string{}
-		default:
+		if v := strings.TrimSpace(*mcpRedirectURIs); v != "" {
 			githubOAuth.MCPRedirectURIs = strings.Split(v, ",")
 		}
 	}

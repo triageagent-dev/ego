@@ -44,7 +44,7 @@ type GitHubOAuthConfig struct {
 	NoMCPSignIn bool
 	// MCPSignInTTL is how long such a sign-in lasts at most (0: DefaultMCPSignInTTL).
 	MCPSignInTTL time.Duration
-	// MCPRedirectURIs are the https callbacks hosted MCP clients may use (nil: DefaultMCPRedirectURIs; empty: none).
+	// MCPRedirectURIs are the https callbacks hosted MCP clients may use (none by default).
 	MCPRedirectURIs []string
 	// pins refuses a login that now belongs to another GitHub account than the one first seen (identitypin.go).
 	pins *identityPins
@@ -242,7 +242,7 @@ func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.Hand
 		cfg.auditf("auth: GitHub OAuth: %s authenticated (member of %s)", username, cfg.Org)
 		setCookie(w, sessionCookieName, mintSessionCookie(username, cfg.SessionSecret), sessionTTL)
 		deleteCookie(w, stateCookieName)
-		http.Redirect(w, r, nextAfterSignIn(w, r), http.StatusFound)
+		http.Redirect(w, r, "/evals", http.StatusFound)
 	}
 }
 
