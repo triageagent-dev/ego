@@ -26,6 +26,9 @@ spec:
       filters:
         - type: RequestRedirect
           requestRedirect:
+            {{- with $r.redirectScheme }}
+            scheme: {{ . }}
+            {{- end }}
             path:
               type: ReplaceFullPath
               replaceFullPath: {{ $r.prefix }}/

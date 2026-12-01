@@ -50,6 +50,7 @@ httpRoute:                # Gateway API; the UI is served under /evals, "/" redi
   enabled: true
   hostname: ego.example.com
   parentRef: {name: <gateway>, namespace: <gateway namespace>, sectionName: https}
+  # redirectScheme: https  # when TLS ends in front of the gateway (a load balancer): keeps "/" from redirecting to http
 ```
 
 Create the Secrets first, for example:

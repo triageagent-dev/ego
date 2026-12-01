@@ -232,6 +232,10 @@ httpRoute:
   prefix: /evals
   # -- Send "/" on the host to the UI prefix, so the bare hostname opens the UI.
   rootRedirect: true
+  # -- Scheme of that redirect. "" keeps the scheme the request reached the gateway with. Set "https" where TLS ends in
+  # front of the gateway (a load balancer): the gateway sees plain http there and would send the reader to http, which
+  # a client that allows only https does not follow.
+  redirectScheme: ""
   # -- Optional second route claiming another prefix, e.g. a legacy path ("" to skip).
   aliasName: ""
   aliasPrefix: ""
