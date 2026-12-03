@@ -18,6 +18,8 @@ import type {
   AdminOverview,
   AdminSenderToken,
   MintTokenRequest,
+  MintApiTokenRequest,
+  MintedApiToken,
   OnlineJobs,
   UsageSeries,
   ActivitySubject,
@@ -669,6 +671,17 @@ export async function mintSenderToken(sender: string, req: MintTokenRequest): Pr
   });
   if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to mint the token'));
   return unwrap<{ token: string; meta: AdminSenderToken }>(response);
+}
+
+/** Mints an API token that reads the REST API (viewer or member, limited to the named tenants); the value is shown once. */
+export async function mintApiToken(req: MintApiTokenRequest): Promise<MintedApiToken> {
+  const response = await fetch(config.api.endpoints.adminApiTokens, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to mint the API token'));
+  return unwrap<MintedApiToken>(response);
 }
 
 export async function revokeSenderToken(sender: string, tokenId: string): Promise<void> {

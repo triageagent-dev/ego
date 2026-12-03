@@ -366,6 +366,25 @@ type SenderToken struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// APITokenInput is the argument of mint_api_token. TTLDays nil means the default (90).
+type APITokenInput struct {
+	Name    string
+	Role    string
+	Tenants []string
+	TTLDays *int
+}
+
+// APIToken is the result of mint_api_token. Token is the credential itself: it is shown here once and ego keeps no
+// copy of it.
+type APIToken struct {
+	Token     string   `json:"token"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Role      string   `json:"role"`
+	Tenants   []string `json:"tenants"`
+	ExpiresAt string   `json:"expires_at"`
+}
+
 // Quality is the result of get_quality: how the caller's tenants are doing over the last Hours.
 type Quality struct {
 	Hours int    `json:"hours"`

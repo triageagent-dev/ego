@@ -33,6 +33,7 @@ export const config = {
       evalLimits: `${API_BASE_URL}/api/admin/eval-limits`,
       adminOverview: `${API_BASE_URL}/api/admin/overview`,
       adminSenders: `${API_BASE_URL}/api/admin/senders`,
+      adminApiTokens: `${API_BASE_URL}/api/admin/api-tokens`,
       onlineFindings: `${API_BASE_URL}/api/online/findings`,
       onlineCorrections: `${API_BASE_URL}/api/online/corrections`,
       onlineLabels: `${API_BASE_URL}/api/online/labels`,

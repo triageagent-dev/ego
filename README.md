@@ -456,6 +456,7 @@ its own, so a call cannot ask for `spots/<other>`. ego then drops the call's `te
 | `run_findings` | Run the findings sweep now. Admin. |
 | `dismiss_findings` | Take open findings (`finding_ids`) off the open list with a `reason`, when the scores they rest on no longer hold. Each goes stale; the series is diagnosed again only from newer scores. Admin. |
 | `mint_sender_token` | Mint an ingest token (`egs_…`) for an existing sender: `sender` (with `create_sender` it is registered first), `label`, `tenant`, `tenant_name`, `mcp`. The token is in the answer once. Admin; on stdio only with `--admin-tools`. |
+| `mint_api_token` | Mint an API token that reads the REST API as a bearer value, for a service such as the Triage core: `name`, `role` (`viewer` default, or `member`; never `admin`), `tenants` (required: `<sender>/<tenant>` keys or `<sender>/*`, never `*`), `ttl_days` (1 to 365, default 90). The token is in the answer once and ego keeps no copy: put it in a secret store, never into a chat or a log. Admin; on stdio only with `--admin-tools`. |
 | `revoke_sender_token` | Revoke an ingest token by `sender` and `token_id` (the `st-…` id, never the token): what uses it is refused at once. Admin; on stdio only with `--admin-tools`. |
 | `purge_sessions` | Remove single sessions by `session_ids`, each with its ledger rows, scores, context documents, online run results and labels, and nothing else of its tenant: for a session filed under the wrong tenant. A finding that quotes one loses its diagnosis. `dry_run` counts first; it cannot be undone. An unknown argument is refused. Admin; on stdio only with `--admin-tools`. |
 | `list_role_bindings`, `set_role_binding`, `delete_role_binding` | Manage roles. Admin; on stdio only with `--admin-tools`. |
@@ -475,6 +476,18 @@ ego auth mint-token --name ci --role member --secret "$EGO_SESSION_SECRET"
 The token acts with the role given at minting (`viewer`, `member` default, `admin`); the label is only a name, so it does
 not inherit a GitHub user's bindings. The token's id is printed on stderr. Browser cookies and API tokens are not
 interchangeable: a cookie is accepted only as a cookie, a token only as a bearer value.
+
+The command line stays the way to mint an admin or a delegate token, or one for every tenant. An admin can also mint a
+`viewer` or `member` API token without a shell on the server, from the admin page (keys tab, "Mint API token"), the
+`mint_api_token` tool or `POST /api/admin/api-tokens`. It always names the tenants it reads (`*` and an empty list are
+refused), lasts 1 to 365 days (90 by default), and is never an admin token. The token is in the answer once; ego does not
+store or log it, and the audit log line names the minter, role, tenants and the token's id (for the revocation below).
+
+```bash
+curl -X POST "$EGO/api/admin/api-tokens" -H "Authorization: Bearer $ADMIN" \
+  -d '{"name":"triage-core","role":"viewer","tenants":["triage/*"],"ttlDays":90}'
+# {"data":{"token":"…","id":"tok-…","name":"triage-core","role":"viewer","tenants":["triage/*"],"expiresAt":"…"},"error":null}
+```
 
 To cut a token off before it expires, an admin posts its id; to sign a user or a token label out everywhere, post
 the subject (everything issued to it up to that second stops working, later tokens work). Logout revokes the cookie

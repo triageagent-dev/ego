@@ -24,6 +24,8 @@ type mcpBackend struct {
 	names *TenantNames
 	// senders holds the ingest tokens mint_sender_token creates; nil (a test) mints none.
 	senders *SenderStore
+	// sessionSecret signs the API tokens mint_api_token creates; "" (no login, or a test) mints none.
+	sessionSecret string
 }
 
 // newMCPBackend returns the in-process mcptools.Backend. archive, online and roles may be nil, as they are when
@@ -347,6 +349,20 @@ func (b *mcpBackend) MintSenderToken(ctx context.Context, in mcptools.SenderToke
 	auditLog(ctx, "token.mint", "sender", in.Sender, "tokenId", meta.ID, "tenant", meta.Tenant, "mcp", meta.MCP, "via", "mcp")
 	return &mcptools.SenderToken{Token: token, ID: meta.ID, Sender: meta.Sender, Label: meta.Label,
 		Tenant: meta.Tenant, MCP: meta.MCP, CreatedAt: meta.CreatedAt}, nil
+}
+
+func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput) (*mcptools.APIToken, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	out, _, err := mintAPIToken(b.sessionSecret, apiTokenRequest{Name: in.Name, Role: in.Role, Tenants: in.Tenants, TTLDays: in.TTLDays})
+	if err != nil {
+		return nil, err
+	}
+	auditLog(ctx, "apitoken.mint", "name", out.Name, "role", string(out.Role),
+		"tenants", strings.Join(out.Tenants, ","), "tokenId", out.ID, "expiresAt", out.ExpiresAt, "via", "mcp")
+	return &mcptools.APIToken{Token: out.Token, ID: out.ID, Name: out.Name, Role: string(out.Role),
+		Tenants: out.Tenants, ExpiresAt: out.ExpiresAt}, nil
 }
 
 func (b *mcpBackend) EgoScore(ctx context.Context, q mcptools.ActivityQuery) ([]mcptools.TurnScore, error) {

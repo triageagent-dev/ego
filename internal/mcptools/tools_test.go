@@ -19,6 +19,7 @@ type toolBackend struct {
 	activity ActivityQuery
 	limit    int
 	statuses []string
+	apiToken APITokenInput
 }
 
 func (b *toolBackend) Metrics(context.Context) ([]MetricInfo, error) {
@@ -60,6 +61,11 @@ func (b *toolBackend) RunFindings(context.Context) (*SweepReport, error) {
 
 func (b *toolBackend) MintSenderToken(_ context.Context, in SenderTokenInput) (*SenderToken, error) {
 	return &SenderToken{Token: "egs_x", ID: "st1", Sender: in.Sender, Tenant: in.Tenant, MCP: in.MCP}, nil
+}
+
+func (b *toolBackend) MintAPIToken(_ context.Context, in APITokenInput) (*APIToken, error) {
+	b.apiToken = in
+	return &APIToken{Token: "tok_x", ID: "tok-1", Name: in.Name, Role: "viewer", Tenants: in.Tenants}, nil
 }
 
 func (b *toolBackend) PurgeSessions(context.Context, []string, bool) (*SessionPurge, error) {
@@ -134,6 +140,7 @@ func TestToolsDeclareTheirBehaviour(t *testing.T) {
 		"label_session":       {false, false, false, false},
 		"set_role_binding":    {false, true, true, false},
 		"mint_sender_token":   {false, false, false, false},
+		"mint_api_token":      {false, false, false, false},
 		"run_findings":        {false, false, false, true},
 		"delete_role_binding": {false, true, true, false},
 		"revoke_sender_token": {false, true, true, false},
@@ -245,6 +252,69 @@ func TestRunFindingsTool(t *testing.T) {
 	out := string(mustJSON(t, res.StructuredContent))
 	if res.IsError || !strings.Contains(out, `"written":1`) || !strings.Contains(out, `"candidates":2`) {
 		t.Errorf("run_findings = %s", out)
+	}
+}
+
+// mint_api_token passes its arguments on as they came: a missing role and a missing ttl_days stay missing, so the
+// server's defaults (viewer, 90 days) apply in one place, and an explicit ttl_days of 0 is not swallowed.
+func TestMintAPITokenTool(t *testing.T) {
+	b := &toolBackend{}
+	tool, ok := allTools(b)["mint_api_token"]
+	if !ok {
+		t.Fatal("mint_api_token is not registered")
+	}
+	for _, want := range []string{"once", "secret store", "never into a chat or a log", "admin"} {
+		if !strings.Contains(tool.Tool.Description, want) {
+			t.Errorf("the description lacks %q", want)
+		}
+	}
+	if got := tool.Tool.InputSchema.Required; len(got) != 2 {
+		t.Errorf("required = %v, want name and tenants", got)
+	}
+
+	res := call(t, tool, map[string]any{"name": "triage-core", "tenants": []any{"triage/*"}})
+	out := string(mustJSON(t, res.StructuredContent))
+	if res.IsError || !strings.Contains(out, `"token":"tok_x"`) || !strings.Contains(out, `"tenants":["triage/*"]`) {
+		t.Errorf("mint_api_token = %s", out)
+	}
+	if b.apiToken.Name != "triage-core" || b.apiToken.Role != "" || b.apiToken.TTLDays != nil || len(b.apiToken.Tenants) != 1 {
+		t.Errorf("input = %+v", b.apiToken)
+	}
+
+	call(t, tool, map[string]any{"name": "n", "role": "member", "tenants": []any{"a/b", "c/*"}, "ttl_days": 30})
+	if b.apiToken.Role != "member" || b.apiToken.TTLDays == nil || *b.apiToken.TTLDays != 30 || len(b.apiToken.Tenants) != 2 {
+		t.Errorf("input = %+v", b.apiToken)
+	}
+	call(t, tool, map[string]any{"name": "n", "tenants": []any{"a/b"}, "ttl_days": 0})
+	if b.apiToken.TTLDays == nil || *b.apiToken.TTLDays != 0 {
+		t.Errorf("an explicit ttl_days of 0 became %v", b.apiToken.TTLDays)
+	}
+	if res := call(t, tool, map[string]any{"tenants": []any{"a/b"}}); !res.IsError {
+		t.Error("a call without a name was accepted")
+	}
+}
+
+// ego mcp reaches the same minting through POST /api/admin/api-tokens.
+func TestRESTMintAPIToken(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/admin/api-tokens" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"data":{"token":"T","id":"tok-1","name":"n","role":"viewer","tenants":["a/b"],"expiresAt":"2027-01-01T00:00:00Z"},"error":null}`))
+	}))
+	defer srv.Close()
+	days := 30
+	out, err := NewREST(srv.URL, "", srv.Client()).MintAPIToken(context.Background(), APITokenInput{Name: "n", Tenants: []string{"a/b"}, TTLDays: &days})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Token != "T" || out.ID != "tok-1" || out.Role != "viewer" || out.ExpiresAt != "2027-01-01T00:00:00Z" {
+		t.Errorf("out = %+v", out)
+	}
+	if body["name"] != "n" || body["ttlDays"] != float64(30) || body["role"] != nil {
+		t.Errorf("body = %v", body)
 	}
 }
 

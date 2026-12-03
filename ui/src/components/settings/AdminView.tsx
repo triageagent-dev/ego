@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { css } from '@emotion/react';
 import { Button, Checkbox, Input, Modal, Popconfirm, Select, Table, Tabs } from 'antd';
 import { Check, Copy } from 'lucide-react';
-import { createSender, deleteSender, getAdminOverview, mintSenderToken, revokeSenderToken } from '../../api/client';
+import { createSender, deleteSender, getAdminOverview, mintApiToken, mintSenderToken, revokeSenderToken } from '../../api/client';
 import type { AdminOverview, AdminSender, AdminTenant } from '../../lib/types';
 import { PageTitle } from '../shell/PageTitle';
 import { RANGES, storedHours, storeHours, TenantTrends } from './TenantTrends';
@@ -27,23 +27,31 @@ function ago(ms?: number): string {
 
 const day = (iso: string) => iso.slice(0, 10);
 
-interface Minted {
-  sender: string;
-  tenant?: string;
-  token: string;
-}
+/** What a mint leaves on screen: an ingest token (a sender) or an API token (a name, a role and its tenants). */
+type Minted =
+  | { kind: 'ingest'; sender: string; tenant?: string; token: string }
+  | { kind: 'api'; name: string; role: string; tenants: string[]; expiresAt: string; token: string };
 
-/** The token is on screen once; ego keeps only its hash. */
+/** The token is on screen once; ego keeps only its hash (an API token it does not keep at all). */
 const MintedToken: React.FC<{ minted: Minted | null; onClose: () => void }> = ({ minted, onClose }) => {
   const [copied, setCopied] = useState(false);
   return (
-    <Modal open={minted !== null} title="ingest token" onCancel={onClose} footer={<Button onClick={onClose}>Done</Button>} destroyOnClose>
+    <Modal open={minted !== null} title={minted?.kind === 'api' ? 'API token' : 'ingest token'} onCancel={onClose} footer={<Button onClick={onClose}>Done</Button>} destroyOnClose>
       {minted && (
         <>
-          <p css={hintStyle}>
-            For sender <b>{minted.sender}</b>
-            {minted.tenant ? <> and tenant <b>{minted.tenant}</b></> : null}. It is shown once and cannot be read again: put it in a secret store now.
-          </p>
+          {minted.kind === 'api' ? (
+            <>
+              <p css={hintStyle}>
+                <b>{minted.name}</b>: {minted.role}, reads {minted.tenants.join(', ')} over the REST API as a bearer token, until {day(minted.expiresAt)}.
+              </p>
+              <p css={errorStyle}>It cannot be shown again. Copy it into a secret store now, never into a chat or a log. Closing this window removes it from the screen.</p>
+            </>
+          ) : (
+            <p css={hintStyle}>
+              For sender <b>{minted.sender}</b>
+              {minted.tenant ? <> and tenant <b>{minted.tenant}</b></> : null}. It is shown once and cannot be read again: put it in a secret store now.
+            </p>
+          )}
           <div css={tokenBoxStyle}>
             <code css={tokenStyle}>{minted.token}</code>
             <Button
@@ -85,7 +93,7 @@ const NewKey: React.FC<{ senders: string[]; initialSender?: string; onDone: (m: 
         tenantName: tenantName.trim() || undefined,
         mcp,
       });
-      onDone({ sender: id, tenant: tenant.trim() || undefined, token: out.token });
+      onDone({ kind: 'ingest', sender: id, tenant: tenant.trim() || undefined, token: out.token });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -220,8 +228,70 @@ const TenantsTab: React.FC<{ data: AdminOverview; hours: number; onHours: (hours
   );
 };
 
+/** A new API token for a service that reads ego's REST API: viewer or member, limited to the tenants named. */
+const NewApiToken: React.FC<{ onDone: (m: Minted) => void; onCancel: () => void }> = ({ onDone, onCancel }) => {
+  const [name, setName] = useState('');
+  const [role, setRole] = useState<'viewer' | 'member'>('viewer');
+  const [tenants, setTenants] = useState('');
+  const [days, setDays] = useState('90');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const list = tenants.split(',').map((t) => t.trim()).filter(Boolean);
+  const ttlDays = Number(days);
+  const valid = name.trim() !== '' && list.length > 0 && !list.includes('*') && Number.isInteger(ttlDays) && ttlDays >= 1 && ttlDays <= 365;
+
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const out = await mintApiToken({ name: name.trim(), role, tenants: list, ttlDays });
+      onDone({ kind: 'api', name: out.name, role: out.role, tenants: out.tenants, expiresAt: out.expiresAt, token: out.token });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open title="Mint API token" onCancel={onCancel} onOk={submit} okText="Mint" okButtonProps={{ disabled: !valid, loading: busy }} destroyOnClose>
+      <div css={formStyle}>
+        <p css={noteStyle}>For a service that reads ego's REST API. It is never an admin token, and it reads only the tenants named here.</p>
+        <label>
+          <span css={fieldLabelStyle}>Name</span>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="what the token is for, e.g. triage-core" />
+        </label>
+        <label>
+          <span css={fieldLabelStyle}>Role</span>
+          <Select
+            value={role}
+            onChange={setRole}
+            style={{ width: '100%' }}
+            options={[
+              { value: 'viewer', label: 'viewer: reads only' },
+              { value: 'member', label: 'member: reads and writes' },
+            ]}
+          />
+        </label>
+        <label>
+          <span css={fieldLabelStyle}>Tenants</span>
+          <Input value={tenants} onChange={(e) => setTenants(e.target.value)} placeholder="comma-separated: sender/tenant or sender/*" />
+          <span css={noteStyle}>Required. "*" (every tenant) is refused.</span>
+        </label>
+        <label>
+          <span css={fieldLabelStyle}>Days</span>
+          <Input value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" placeholder="1 to 365" />
+        </label>
+        {error && <div css={errorStyle}>{error}</div>}
+      </div>
+    </Modal>
+  );
+};
+
 const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, reload }) => {
   const [newKeyFor, setNewKeyFor] = useState<string | null>(null);
+  const [newApiToken, setNewApiToken] = useState(false);
   const [minted, setMinted] = useState<Minted | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -246,7 +316,10 @@ const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, 
     <>
       <div css={toolbarStyle}>
         <p css={hintStyle}>A key is how a sender's traces are let in. A key bound to a tenant puts everything it sends in that tenant.</p>
-        <Button type="primary" size="small" onClick={() => setNewKeyFor('')}>New key</Button>
+        <div css={{ display: 'flex', gap: 8 }}>
+          <Button size="small" onClick={() => setNewApiToken(true)}>Mint API token</Button>
+          <Button type="primary" size="small" onClick={() => setNewKeyFor('')}>New key</Button>
+        </div>
       </div>
       <div css={filterBarStyle}>
         <Input.Search allowClear placeholder="search sender, label or tenant" value={query} onChange={(e) => setQuery(e.target.value)} style={{ maxWidth: 320 }} />
@@ -304,7 +377,16 @@ const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, 
           }}
         />
       )}
-      <MintedToken minted={minted} onClose={() => setMinted(null)} />
+      {newApiToken && (
+        <NewApiToken
+          onCancel={() => setNewApiToken(false)}
+          onDone={(m) => {
+            setNewApiToken(false);
+            setMinted(m);
+          }}
+        />
+      )}
+      <MintedToken key={minted?.token} minted={minted} onClose={() => setMinted(null)} />
     </>
   );
 };

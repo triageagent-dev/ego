@@ -374,6 +374,28 @@ func (b *REST) RevokeSenderToken(ctx context.Context, sender, tokenID string) (m
 	return out, nil
 }
 
+func (b *REST) MintAPIToken(ctx context.Context, in APITokenInput) (*APIToken, error) {
+	body := map[string]any{"name": in.Name, "tenants": in.Tenants}
+	if in.Role != "" {
+		body["role"] = in.Role
+	}
+	if in.TTLDays != nil {
+		body["ttlDays"] = *in.TTLDays
+	}
+	var raw struct {
+		Token     string   `json:"token"`
+		ID        string   `json:"id"`
+		Name      string   `json:"name"`
+		Role      string   `json:"role"`
+		Tenants   []string `json:"tenants"`
+		ExpiresAt string   `json:"expiresAt"`
+	}
+	if err := b.post(ctx, "/api/admin/api-tokens", body, &raw); err != nil {
+		return nil, err
+	}
+	return &APIToken{Token: raw.Token, ID: raw.ID, Name: raw.Name, Role: raw.Role, Tenants: raw.Tenants, ExpiresAt: raw.ExpiresAt}, nil
+}
+
 func (b *REST) MintSenderToken(ctx context.Context, in SenderTokenInput) (*SenderToken, error) {
 	if in.CreateSender {
 		var senders []struct {

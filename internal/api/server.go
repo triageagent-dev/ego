@@ -244,6 +244,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mux.HandleFunc("/api/admin/senders/{id}", adminSenderByIDHandler(senderStore))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens", adminSenderTokensHandler(senderStore, tenantNames))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens/{tokenId}", adminSenderTokenByIDHandler(senderStore))
+	mux.HandleFunc("/api/admin/api-tokens", adminAPITokensHandler(sessionSecret))
 
 	uiDist, err := fs.Sub(uiassets.DistFS, "dist")
 	if err != nil {
@@ -337,6 +338,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mcpTools := newMCPBackend(store, archive, onlineEngine, roleStore)
 	mcpTools.names = tenantNames
 	mcpTools.senders = senderStore
+	mcpTools.sessionSecret = sessionSecret
 	mcpSignIn, err := newMCPAuthorizer(githubOAuth, roleStore, revoked, proxies, archive)
 	if err != nil {
 		return fmt.Errorf("MCP sign-in: %w", err)

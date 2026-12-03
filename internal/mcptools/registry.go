@@ -471,6 +471,24 @@ func Tools(b Backend, o Options) []server.ServerTool {
 					mcp.Description("Let the token also read over /mcp, limited to its sender (or its tenant). Off by default, so a leaked exporter credential cannot read sessions back.")),
 			), Handler: mintSenderTokenHandler(b)},
 
+			server.ServerTool{Tool: mcp.NewTool("mint_api_token",
+				hints(false, false, false, false),
+				mcp.WithDescription("Mint an API token that reads ego's REST API as a bearer value (role viewer or member, "+
+					"limited to the tenants you name), for a service that reads ego's data, such as the Triage core. It "+
+					"is never an admin token. The token is in the answer once and cannot be read again: put it in a secret "+
+					"store, never into a chat or a log. It works until it expires; cut one off earlier with the id this "+
+					"answers (POST /api/admin/revocations). Requires the caller to be an admin."),
+				mcp.WithString("name", mcp.Required(),
+					mcp.Description("Label for the token, e.g. \"triage-core\": shown wherever the token authenticates.")),
+				mcp.WithString("role",
+					mcp.Description("\"viewer\" (default, read only) or \"member\". \"admin\" is refused.")),
+				mcp.WithArray("tenants", mcp.Required(),
+					mcp.Description("The tenants the token reads: tenant keys from list_tenants (<sender>/<label>) or \"<sender>/*\" for every tenant of one sender. Required; \"*\" is refused."),
+					mcp.Items(map[string]any{"type": "string"})),
+				mcp.WithNumber("ttl_days",
+					mcp.Description("Lifetime in days, 1 to 365. Default 90.")),
+			), Handler: mintAPITokenHandler(b)},
+
 			server.ServerTool{Tool: mcp.NewTool("revoke_sender_token",
 				hints(false, true, true, false),
 				mcp.WithDescription("Revoke an ingest token of a sender by its ID (the id mint_sender_token answered with, or the one "+
@@ -1064,6 +1082,28 @@ func mintSenderTokenHandler(b Backend) server.ToolHandlerFunc {
 
 			CreateSender: req.GetBool("create_sender", false),
 		})
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func mintAPITokenHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name, err := req.RequireString("name")
+		if err != nil {
+			return toolError(err)
+		}
+		in := APITokenInput{Name: name, Role: req.GetString("role", ""), Tenants: req.GetStringSlice("tenants", nil)}
+		if _, ok := req.GetArguments()["ttl_days"]; ok {
+			days, err := req.RequireInt("ttl_days")
+			if err != nil {
+				return toolError(err)
+			}
+			in.TTLDays = &days
+		}
+		out, err := b.MintAPIToken(ctx, in)
 		if err != nil {
 			return toolError(err)
 		}

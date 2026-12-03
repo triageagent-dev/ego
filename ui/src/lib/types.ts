@@ -1104,6 +1104,25 @@ export interface AdminOverview {
   senders: AdminSender[];
 }
 
+/** What an admin sends to mint an API token that reads the REST API; the role is never admin. */
+export interface MintApiTokenRequest {
+  name: string;
+  role: 'viewer' | 'member';
+  /** Tenant keys or `<sender>/*`; never empty. */
+  tenants: string[];
+  ttlDays: number;
+}
+
+/** The answer: `token` is the only time the value is shown. */
+export interface MintedApiToken {
+  token: string;
+  id: string;
+  name: string;
+  role: 'viewer' | 'member';
+  tenants: string[];
+  expiresAt: string;
+}
+
 export interface MintTokenRequest {
   label?: string;
   tenant?: string;
