@@ -260,7 +260,7 @@ const NewApiToken: React.FC<{ onDone: (m: Minted) => void; onCancel: () => void 
         <p css={noteStyle}>For a service that reads ego's REST API. It is never an admin token, and it reads only the tenants named here.</p>
         <label>
           <span css={fieldLabelStyle}>Name</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="what the token is for, e.g. triage-core" />
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="what the token is for, e.g. reporting-service" />
         </label>
         <label>
           <span css={fieldLabelStyle}>Role</span>

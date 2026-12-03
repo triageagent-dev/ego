@@ -36,12 +36,12 @@ var tokenAdmin = RoleInfo{Role: RoleAdmin, IsAdmin: true}
 
 func TestAdminAPITokensHandler_AdminMintsAndNonAdminIsRefused(t *testing.T) {
 	h := adminAPITokensHandler(apiTokenTestSecret)
-	rec, out := postAPIToken(h, tokenAdmin, `{"name":"triage-core","tenants":["triage/*"]}`)
+	rec, out := postAPIToken(h, tokenAdmin, `{"name":"reporting-service","tenants":["acme/*"]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin = %d %s", rec.Code, rec.Body.String())
 	}
 	d := out.Data
-	if d.Token == "" || !strings.HasPrefix(d.ID, "tok-") || d.Name != "triage-core" || d.Role != RoleViewer || !slices.Equal(d.Tenants, []string{"triage/*"}) {
+	if d.Token == "" || !strings.HasPrefix(d.ID, "tok-") || d.Name != "reporting-service" || d.Role != RoleViewer || !slices.Equal(d.Tenants, []string{"acme/*"}) {
 		t.Fatalf("answer = %+v", d)
 	}
 	// Default lifetime is 90 days; the answer's expiry is the token's own.
@@ -53,8 +53,8 @@ func TestAdminAPITokensHandler_AdminMintsAndNonAdminIsRefused(t *testing.T) {
 		t.Errorf("a token answer must not be cached")
 	}
 
-	for _, info := range []RoleInfo{{Role: RoleMember, Tenants: []string{"triage/*"}}, {Role: RoleViewer}} {
-		if rec, _ := postAPIToken(h, info, `{"name":"x","tenants":["triage/*"]}`); rec.Code != http.StatusForbidden {
+	for _, info := range []RoleInfo{{Role: RoleMember, Tenants: []string{"acme/*"}}, {Role: RoleViewer}} {
+		if rec, _ := postAPIToken(h, info, `{"name":"x","tenants":["acme/*"]}`); rec.Code != http.StatusForbidden {
 			t.Errorf("role %s = %d, want 403", info.Role, rec.Code)
 		}
 	}
@@ -71,13 +71,13 @@ func TestAdminAPITokensHandler_AdminMintsAndNonAdminIsRefused(t *testing.T) {
 
 func TestAdminAPITokensHandler_NeverMintsAnAdminToken(t *testing.T) {
 	h := adminAPITokensHandler(apiTokenTestSecret)
-	if rec, _ := postAPIToken(h, tokenAdmin, `{"name":"x","role":"admin","tenants":["triage/*"]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "admin token cannot be minted") {
+	if rec, _ := postAPIToken(h, tokenAdmin, `{"name":"x","role":"admin","tenants":["acme/*"]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "admin token cannot be minted") {
 		t.Errorf("admin role = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if rec, _ := postAPIToken(h, tokenAdmin, `{"name":"x","role":"root","tenants":["triage/*"]}`); rec.Code != http.StatusBadRequest {
+	if rec, _ := postAPIToken(h, tokenAdmin, `{"name":"x","role":"root","tenants":["acme/*"]}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown role = %d, want 400", rec.Code)
 	}
-	rec, out := postAPIToken(h, tokenAdmin, `{"name":"x","role":"member","tenants":["triage/*"]}`)
+	rec, out := postAPIToken(h, tokenAdmin, `{"name":"x","role":"member","tenants":["acme/*"]}`)
 	if rec.Code != http.StatusOK || out.Data.Role != RoleMember {
 		t.Errorf("member = %d %s", rec.Code, rec.Body.String())
 	}
@@ -90,10 +90,10 @@ func TestAdminAPITokensHandler_RefusesBadTenants(t *testing.T) {
 		"empty":          `"tenants":[],`,
 		"blank entries":  `"tenants":["", " "],`,
 		"every tenant":   `"tenants":["*"],`,
-		"star with more": `"tenants":["triage/*","*"],`,
+		"star with more": `"tenants":["acme/*","*"],`,
 		"bad entry":      `"tenants":["Bad Name"],`,
 		"bad sender":     `"tenants":["Bad_Sender/x"],`,
-		"delegate grant": `"tenants":["triage/="],`,
+		"delegate grant": `"tenants":["acme/="],`,
 		"comma entry":    `"tenants":["a/b,c/d"],`,
 	} {
 		rec, _ := postAPIToken(h, tokenAdmin, `{`+tenants+`"name":"x"}`)
@@ -101,8 +101,8 @@ func TestAdminAPITokensHandler_RefusesBadTenants(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400", name, rec.Code, rec.Body.String())
 		}
 	}
-	rec, out := postAPIToken(h, tokenAdmin, `{"name":"x","tenants":[" triage/a ","triage/a","other"]}`)
-	if rec.Code != http.StatusOK || !slices.Equal(out.Data.Tenants, []string{"triage/a", "other"}) {
+	rec, out := postAPIToken(h, tokenAdmin, `{"name":"x","tenants":[" acme/a ","acme/a","other"]}`)
+	if rec.Code != http.StatusOK || !slices.Equal(out.Data.Tenants, []string{"acme/a", "other"}) {
 		t.Errorf("trimmed and deduplicated = %d %+v", rec.Code, out.Data.Tenants)
 	}
 }
@@ -150,8 +150,8 @@ func TestAdminAPITokensHandler_NoSessionSecret(t *testing.T) {
 // write. The chain is the one Serve builds: requireSession, then withRole, then the route.
 func TestMintedAPIToken_WorksOnRESTAndIsTenantLimited(t *testing.T) {
 	store := NewSessionStore(nil)
-	store.IngestBound("triage", "a", labelledTracesBody("sa", "aaaa", "s1", ""))
-	store.IngestBound("triage", "b", labelledTracesBody("sb", "bbbb", "s2", ""))
+	store.IngestBound("acme", "a", labelledTracesBody("sa", "aaaa", "s1", ""))
+	store.IngestBound("acme", "b", labelledTracesBody("sb", "bbbb", "s2", ""))
 	store.IngestBound("other", "x", labelledTracesBody("sx", "cccc", "s3", ""))
 	names, _ := NewTenantNames(nil)
 	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "a.db"))
@@ -206,32 +206,32 @@ func TestMintedAPIToken_WorksOnRESTAndIsTenantLimited(t *testing.T) {
 	}
 
 	// Only an admin credential reaches the route: no credential is 401, a member's own API token 403.
-	if code, _ := mint("", `{"name":"x","tenants":["triage/*"]}`); code != http.StatusUnauthorized {
+	if code, _ := mint("", `{"name":"x","tenants":["acme/*"]}`); code != http.StatusUnauthorized {
 		t.Errorf("no credential = %d, want 401", code)
 	}
-	memberTok, _ := MintAPIToken("m", apiTokenTestSecret, RoleMember, []string{"triage/*"}, time.Hour)
-	if code, _ := mint(memberTok, `{"name":"x","tenants":["triage/*"]}`); code != http.StatusForbidden {
+	memberTok, _ := MintAPIToken("m", apiTokenTestSecret, RoleMember, []string{"acme/*"}, time.Hour)
+	if code, _ := mint(memberTok, `{"name":"x","tenants":["acme/*"]}`); code != http.StatusForbidden {
 		t.Errorf("member token = %d, want 403", code)
 	}
 	// A minted token is never an admin, so it cannot mint another one either.
 	adminTok, _ := MintAPIToken("operator", apiTokenTestSecret, RoleAdmin, nil, time.Hour)
-	code, viewer := mint(adminTok, `{"name":"triage-core","tenants":["triage/*"]}`)
+	code, viewer := mint(adminTok, `{"name":"reporting-service","tenants":["acme/*"]}`)
 	if code != http.StatusOK {
 		t.Fatalf("admin mint = %d", code)
 	}
-	if code, _ := mint(viewer.Data.Token, `{"name":"again","tenants":["triage/*"]}`); code != http.StatusForbidden {
+	if code, _ := mint(viewer.Data.Token, `{"name":"again","tenants":["acme/*"]}`); code != http.StatusForbidden {
 		t.Errorf("a minted viewer token minted a token: %d, want 403", code)
 	}
 
-	// The admin sees every tenant; the minted token only triage/*.
-	if got := tenantKeys(adminTok); !slices.Equal(got, []string{"other/x", "triage/a", "triage/b"}) {
+	// The admin sees every tenant; the minted token only acme/*.
+	if got := tenantKeys(adminTok); !slices.Equal(got, []string{"acme/a", "acme/b", "other/x"}) {
 		t.Fatalf("admin tenants = %v", got)
 	}
-	if got := tenantKeys(viewer.Data.Token); !slices.Equal(got, []string{"triage/a", "triage/b"}) {
+	if got := tenantKeys(viewer.Data.Token); !slices.Equal(got, []string{"acme/a", "acme/b"}) {
 		t.Errorf("viewer token sees %v, want the triage tenants only", got)
 	}
-	_, one := mint(adminTok, `{"name":"one","tenants":["triage/b"]}`)
-	if got := tenantKeys(one.Data.Token); !slices.Equal(got, []string{"triage/b"}) {
+	_, one := mint(adminTok, `{"name":"one","tenants":["acme/b"]}`)
+	if got := tenantKeys(one.Data.Token); !slices.Equal(got, []string{"acme/b"}) {
 		t.Errorf("single-tenant token sees %v", got)
 	}
 
@@ -259,10 +259,10 @@ func TestAPITokenMintIsAuditedWithoutTheToken(t *testing.T) {
 
 	h := adminAPITokensHandler(apiTokenTestSecret)
 	req := withIdentity(withRoleInfo(httptest.NewRequest(http.MethodPost, "/api/admin/api-tokens",
-		strings.NewReader(`{"name":"triage-core","tenants":["triage/*"],"ttlDays":30}`)).Context(), tokenAdmin),
+		strings.NewReader(`{"name":"reporting-service","tenants":["acme/*"],"ttlDays":30}`)).Context(), tokenAdmin),
 		identity{Username: "alice", Kind: identityGitHub})
 	rec := httptest.NewRecorder()
-	h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"triage-core","tenants":["triage/*"],"ttlDays":30}`)).WithContext(req))
+	h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"reporting-service","tenants":["acme/*"],"ttlDays":30}`)).WithContext(req))
 	var out mintedAPIToken
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if rec.Code != http.StatusOK {
@@ -271,13 +271,13 @@ func TestAPITokenMintIsAuditedWithoutTheToken(t *testing.T) {
 
 	// The tool path writes the same line.
 	b := &mcpBackend{sessionSecret: apiTokenTestSecret}
-	toolOut, err := b.MintAPIToken(req, mcptools.APITokenInput{Name: "via-tool", Tenants: []string{"triage/a"}})
+	toolOut, err := b.MintAPIToken(req, mcptools.APITokenInput{Name: "via-tool", Tenants: []string{"acme/a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	log := buf.String()
-	for _, want := range []string{"action=apitoken.mint", "actor=alice", "name=triage-core", "role=viewer", "tenants=triage/*", "tokenId=" + out.Data.ID, "via=mcp", "tokenId=" + toolOut.ID} {
+	for _, want := range []string{"action=apitoken.mint", "actor=alice", "name=reporting-service", "role=viewer", "tenants=acme/*", "tokenId=" + out.Data.ID, "via=mcp", "tokenId=" + toolOut.ID} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
@@ -291,12 +291,12 @@ func TestAPITokenMintIsAuditedWithoutTheToken(t *testing.T) {
 
 func TestMintAPIToken_OneFunctionForBothDoors(t *testing.T) {
 	ttl := 7
-	res, status, err := mintAPIToken(apiTokenTestSecret, apiTokenRequest{Name: "svc", Tenants: []string{"triage/*"}, TTLDays: &ttl})
+	res, status, err := mintAPIToken(apiTokenTestSecret, apiTokenRequest{Name: "svc", Tenants: []string{"acme/*"}, TTLDays: &ttl})
 	if err != nil || status != http.StatusOK {
 		t.Fatal(status, err)
 	}
 	tok, ok := parseToken(res.Token, apiTokenTestSecret)
-	if !ok || tok.Kind != tokenKindAPI || tok.Role != RoleViewer || tok.Username != "svc" || tok.ID != res.ID || !slices.Equal(tok.Tenants, []string{"triage/*"}) {
+	if !ok || tok.Kind != tokenKindAPI || tok.Role != RoleViewer || tok.Username != "svc" || tok.ID != res.ID || !slices.Equal(tok.Tenants, []string{"acme/*"}) {
 		t.Fatalf("token = %+v ok=%v", tok, ok)
 	}
 	if want := time.Now().Add(7 * 24 * time.Hour).Unix(); tok.Expiry < want-5 || tok.Expiry > want+5 {
@@ -323,14 +323,14 @@ func TestMintAPIToken_OneFunctionForBothDoors(t *testing.T) {
 func TestMintAPITokenTool(t *testing.T) {
 	b := &mcpBackend{sessionSecret: apiTokenTestSecret}
 	admin := asRole(tokenAdmin)
-	in := mcptools.APITokenInput{Name: "triage-core", Tenants: []string{"triage/*"}}
+	in := mcptools.APITokenInput{Name: "reporting-service", Tenants: []string{"acme/*"}}
 
 	out, err := b.MintAPIToken(admin, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tok, ok := parseToken(out.Token, apiTokenTestSecret)
-	if !ok || out.Role != "viewer" || out.Name != "triage-core" || tok.ID != out.ID || tok.Role != RoleViewer || out.ExpiresAt == "" {
+	if !ok || out.Role != "viewer" || out.Name != "reporting-service" || tok.ID != out.ID || tok.Role != RoleViewer || out.ExpiresAt == "" {
 		t.Fatalf("out = %+v token = %+v", out, tok)
 	}
 
@@ -339,7 +339,7 @@ func TestMintAPITokenTool(t *testing.T) {
 		t.Errorf("no secret: %v", err)
 	}
 	for name, ctx := range map[string]RoleInfo{
-		"member": {Role: RoleMember, Tenants: []string{"triage/*"}},
+		"member": {Role: RoleMember, Tenants: []string{"acme/*"}},
 		"viewer": {Role: RoleViewer},
 	} {
 		if _, err := b.MintAPIToken(asRole(ctx), in); err == nil || !strings.Contains(err.Error(), "admin") {

@@ -272,12 +272,12 @@ func TestMintAPITokenTool(t *testing.T) {
 		t.Errorf("required = %v, want name and tenants", got)
 	}
 
-	res := call(t, tool, map[string]any{"name": "triage-core", "tenants": []any{"triage/*"}})
+	res := call(t, tool, map[string]any{"name": "reporting-service", "tenants": []any{"acme/*"}})
 	out := string(mustJSON(t, res.StructuredContent))
-	if res.IsError || !strings.Contains(out, `"token":"tok_x"`) || !strings.Contains(out, `"tenants":["triage/*"]`) {
+	if res.IsError || !strings.Contains(out, `"token":"tok_x"`) || !strings.Contains(out, `"tenants":["acme/*"]`) {
 		t.Errorf("mint_api_token = %s", out)
 	}
-	if b.apiToken.Name != "triage-core" || b.apiToken.Role != "" || b.apiToken.TTLDays != nil || len(b.apiToken.Tenants) != 1 {
+	if b.apiToken.Name != "reporting-service" || b.apiToken.Role != "" || b.apiToken.TTLDays != nil || len(b.apiToken.Tenants) != 1 {
 		t.Errorf("input = %+v", b.apiToken)
 	}
 

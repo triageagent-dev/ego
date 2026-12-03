@@ -456,7 +456,7 @@ its own, so a call cannot ask for `spots/<other>`. ego then drops the call's `te
 | `run_findings` | Run the findings sweep now. Admin. |
 | `dismiss_findings` | Take open findings (`finding_ids`) off the open list with a `reason`, when the scores they rest on no longer hold. Each goes stale; the series is diagnosed again only from newer scores. Admin. |
 | `mint_sender_token` | Mint an ingest token (`egs_…`) for an existing sender: `sender` (with `create_sender` it is registered first), `label`, `tenant`, `tenant_name`, `mcp`. The token is in the answer once. Admin; on stdio only with `--admin-tools`. |
-| `mint_api_token` | Mint an API token that reads the REST API as a bearer value, for a service such as the Triage core: `name`, `role` (`viewer` default, or `member`; never `admin`), `tenants` (required: `<sender>/<tenant>` keys or `<sender>/*`, never `*`), `ttl_days` (1 to 365, default 90). The token is in the answer once and ego keeps no copy: put it in a secret store, never into a chat or a log. Admin; on stdio only with `--admin-tools`. |
+| `mint_api_token` | Mint an API token that reads the REST API as a bearer value, for a service that reads ego's data: `name`, `role` (`viewer` default, or `member`; never `admin`), `tenants` (required: `<sender>/<tenant>` keys or `<sender>/*`, never `*`), `ttl_days` (1 to 365, default 90). The token is in the answer once and ego keeps no copy: put it in a secret store, never into a chat or a log. Admin; on stdio only with `--admin-tools`. |
 | `revoke_sender_token` | Revoke an ingest token by `sender` and `token_id` (the `st-…` id, never the token): what uses it is refused at once. Admin; on stdio only with `--admin-tools`. |
 | `purge_sessions` | Remove single sessions by `session_ids`, each with its ledger rows, scores, context documents, online run results and labels, and nothing else of its tenant: for a session filed under the wrong tenant. A finding that quotes one loses its diagnosis. `dry_run` counts first; it cannot be undone. An unknown argument is refused. Admin; on stdio only with `--admin-tools`. |
 | `list_role_bindings`, `set_role_binding`, `delete_role_binding` | Manage roles. Admin; on stdio only with `--admin-tools`. |
@@ -485,8 +485,8 @@ store or log it, and the audit log line names the minter, role, tenants and the 
 
 ```bash
 curl -X POST "$EGO/api/admin/api-tokens" -H "Authorization: Bearer $ADMIN" \
-  -d '{"name":"triage-core","role":"viewer","tenants":["triage/*"],"ttlDays":90}'
-# {"data":{"token":"…","id":"tok-…","name":"triage-core","role":"viewer","tenants":["triage/*"],"expiresAt":"…"},"error":null}
+  -d '{"name":"reporting-service","role":"viewer","tenants":["acme/*"],"ttlDays":90}'
+# {"data":{"token":"…","id":"tok-…","name":"reporting-service","role":"viewer","tenants":["acme/*"],"expiresAt":"…"},"error":null}
 ```
 
 To cut a token off before it expires, an admin posts its id; to sign a user or a token label out everywhere, post
