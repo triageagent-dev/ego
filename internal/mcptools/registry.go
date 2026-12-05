@@ -507,6 +507,22 @@ func Tools(b Backend, o Options) []server.ServerTool {
 					"the person who minted a token also revokes it. Requires the caller to be an admin."),
 			), Handler: listAPITokensHandler(b)},
 
+			server.ServerTool{Tool: mcp.NewTool("list_mcp_signins",
+				readsEgo,
+				mcp.WithDescription("List the apps people signed in to ego's /mcp in force now: id, person, app, where "+
+					"its codes went, scope, when, when GitHub was last asked about the person (a sign-in renews only for "+
+					"24h after that) and expiry. Never a token. Requires the caller to be an admin."),
+			), Handler: listMCPSignInsHandler(b)},
+
+			server.ServerTool{Tool: mcp.NewTool("end_mcp_signin",
+				hints(false, true, true, false),
+				mcp.WithDescription("End one sign-in of an app to /mcp by the id list_mcp_signins answered with: its "+
+					"access token is refused at once and it cannot renew; the person signs the app in again. Requires the "+
+					"caller to be an admin."),
+				mcp.WithString("signin_id", mcp.Required(),
+					mcp.Description("ID of the sign-in to end (mcpg-...).")),
+			), Handler: endMCPSignInHandler(b)},
+
 			server.ServerTool{Tool: mcp.NewTool("revoke_api_token",
 				hints(false, true, true, false),
 				mcp.WithDescription("Revoke an API token by its ID (the tok-... id mint_api_token answered with): whatever "+
@@ -1140,6 +1156,33 @@ func revokeSenderTokenHandler(b Backend) server.ToolHandlerFunc {
 			return toolError(err)
 		}
 		out, err := b.RevokeSenderToken(ctx, sender, id)
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func listMCPSignInsHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		out, err := b.ListMCPSignIns(ctx)
+		if err != nil {
+			return toolError(err)
+		}
+		if out == nil {
+			out = []MCPSignIn{}
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func endMCPSignInHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("signin_id")
+		if err != nil {
+			return toolError(err)
+		}
+		out, err := b.EndMCPSignIn(ctx, id)
 		if err != nil {
 			return toolError(err)
 		}

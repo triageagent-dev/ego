@@ -536,6 +536,17 @@ func hasText(list []string) bool {
 }
 
 // UsesJudge reports whether a profile has a Gemini judge evaluator.
+// JudgeCalls is how many judge prompts scoring one invocation sends: one per sample of each judge evaluator.
+func (p Profile) JudgeCalls() int64 {
+	var n int64
+	for _, e := range p.Evaluators {
+		if judgeEvaluators[e.Name] {
+			n += int64(max(e.NumSamples, 1))
+		}
+	}
+	return n
+}
+
 func (p Profile) UsesJudge() bool {
 	for _, e := range p.Evaluators {
 		if judgeEvaluators[e.Name] {

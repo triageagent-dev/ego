@@ -62,7 +62,10 @@ A session is scored only when a profile matches its kind (section 2). Then:
    share off. Today's spend per sender is restored after a restart. A sender keeps
    at most 256 (tenant, kind) pairs in the sampler, each with its own hourly
    allowance; a new pair past that is skipped as `too_many_pairs`, and a pair idle
-   for two days is forgotten.
+   for two days is forgotten. A reservation is at least the size of what is judged
+   (the scored turns' user text, answer and context documents, about 4 bytes a
+   token) for each judge call, so one large session cannot pass the cap on the
+   mean of small ones.
 
 Every decision is counted by reason and shown at `GET /api/online/status`.
 

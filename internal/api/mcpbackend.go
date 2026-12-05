@@ -29,6 +29,42 @@ type mcpBackend struct {
 	sessionSecret string
 	// revoked records the API tokens revoke_api_token cuts off; nil (no session secret, or a test) revokes none.
 	revoked *revocations
+	// signIns is the MCP sign-in, for list_mcp_signins and end_mcp_signin; nil when it is off.
+	signIns *mcpAuthorizer
+}
+
+func (b *mcpBackend) ListMCPSignIns(ctx context.Context) ([]mcptools.MCPSignIn, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.signIns == nil {
+		return nil, errors.New("MCP sign-in is off on this server")
+	}
+	out := []mcptools.MCPSignIn{}
+	for _, s := range b.signIns.list() {
+		out = append(out, mcptools.MCPSignIn{ID: s.ID, Username: s.Username, Client: s.Client, To: s.To, Scope: s.Scope,
+			SignedIn: time.Unix(s.SignedIn, 0).UTC().Format(time.RFC3339), Checked: time.Unix(s.Checked, 0).UTC().Format(time.RFC3339),
+			Expires: time.Unix(s.Expires, 0).UTC().Format(time.RFC3339)})
+	}
+	return out, nil
+}
+
+func (b *mcpBackend) EndMCPSignIn(ctx context.Context, id string) (map[string]bool, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.signIns == nil {
+		return nil, errors.New("MCP sign-in is off on this server")
+	}
+	ended, err := b.signIns.end(strings.TrimSpace(id))
+	if err != nil {
+		return nil, fmt.Errorf("failed to end the sign-in: %w", err)
+	}
+	if !ended {
+		return nil, errors.New("no sign-in in force has that id (list_mcp_signins lists them)")
+	}
+	auditLog(ctx, "mcp.signin.end", "signInId", id, "via", "mcp")
+	return map[string]bool{"ended": true}, nil
 }
 
 // newMCPBackend returns the in-process mcptools.Backend. archive, online and roles may be nil, as they are when

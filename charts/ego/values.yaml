@@ -102,7 +102,7 @@ auth:
   # Needs publicUrl. The gateway must route /.well-known/oauth-*, /register, /authorize and /token (httpRoute.rootPaths).
   mcpSignIn:
     enabled: true
-    # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 720h). It renews only for 24h
+    # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 168h). It renews only for 24h
     # after the person's last browser sign-in, which reads their org membership and teams from GitHub.
     ttl: ""
     # -- https callbacks of hosted MCP clients, compared exactly (--mcp-redirect-uris; empty: no hosted client). Apps

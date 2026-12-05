@@ -64,7 +64,7 @@ const (
 	mcpAccessTTL = time.Hour
 
 	// DefaultMCPSignInTTL, MinMCPSignInTTL and MaxMCPSignInTTL are the default and the bounds of --mcp-signin-ttl.
-	DefaultMCPSignInTTL = 30 * 24 * time.Hour
+	DefaultMCPSignInTTL = 7 * 24 * time.Hour
 	MinMCPSignInTTL     = time.Hour
 	MaxMCPSignInTTL     = 30 * 24 * time.Hour
 
@@ -955,4 +955,93 @@ func writeTokens(w http.ResponseWriter, g *mcpGrant, access, refresh string, now
 		"access_token": access, "token_type": "Bearer", "expires_in": g.AccessExpires - now.Unix(),
 		"refresh_token": refresh, "scope": g.Scope,
 	})
+}
+
+// ─── admin: the sign-ins in force ──────────────────────────────────────────
+
+// mcpSignInView is one sign-in as an admin sees it: whose, which app, where its codes went, what it may do and until
+// when. Never a token or its hash.
+type mcpSignInView struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Client   string `json:"client,omitempty"`
+	To       string `json:"to"`
+	Scope    string `json:"scope"`
+	SignedIn int64  `json:"signedIn"`
+	// Checked is when GitHub was last asked about the person; the sign-in renews until Checked + 24h.
+	Checked int64 `json:"checked"`
+	Expires int64 `json:"expires"`
+}
+
+// list is every sign-in in force, newest first.
+func (a *mcpAuthorizer) list() []mcpSignInView {
+	if a == nil {
+		return []mcpSignInView{}
+	}
+	now := a.now().Unix()
+	a.mu.Lock()
+	out := make([]mcpSignInView, 0, len(a.grants))
+	for _, g := range a.grants {
+		if now >= g.Expires || a.revoked.revoked(g.asToken()) {
+			continue
+		}
+		out = append(out, mcpSignInView{ID: g.ID, Username: g.Username, Client: g.ClientName, To: destination(g.RedirectURI),
+			Scope: g.Scope, SignedIn: g.SignedIn, Checked: g.Checked, Expires: g.Expires})
+	}
+	a.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].SignedIn > out[j].SignedIn })
+	return out
+}
+
+// end ends one sign-in by its id: its access token is refused at once and its refresh token renews nothing.
+func (a *mcpAuthorizer) end(id string) (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	a.mu.Lock()
+	g := a.grants[id]
+	if g == nil {
+		a.mu.Unlock()
+		return false, nil
+	}
+	delete(a.grants, id)
+	err := a.saveLocked(nil, []string{id})
+	a.mu.Unlock()
+	if a.revoked != nil {
+		if rerr := a.revoked.RevokeToken(id, g.Expires); rerr != nil && err == nil {
+			err = rerr
+		}
+	}
+	return true, err
+}
+
+// adminMCPSignInsHandler implements GET /api/admin/mcp-signins (the sign-ins in force) and DELETE
+// /api/admin/mcp-signins/{id} (end one). Admin only.
+func adminMCPSignInsHandler(a *mcpAuthorizer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !roleInfoOrOpen(r.Context()).IsAdmin {
+			writeRoleForbidden(w)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := r.PathValue("id")
+		switch {
+		case r.Method == http.MethodGet && id == "":
+			writeJSON(w, http.StatusOK, map[string]any{"data": a.list(), "error": nil})
+		case r.Method == http.MethodDelete && id != "":
+			ended, err := a.end(id)
+			if err != nil {
+				writeEvaluateError(w, http.StatusInternalServerError, "failed to end the sign-in: "+err.Error())
+				return
+			}
+			if !ended {
+				writeEvaluateError(w, http.StatusNotFound, "no sign-in in force has that id")
+				return
+			}
+			auditLog(r.Context(), "mcp.signin.end", "signInId", id)
+			writeJSON(w, http.StatusOK, map[string]any{"data": map[string]bool{"ended": true}, "error": nil})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
 }

@@ -115,11 +115,18 @@ func (b *BudgetMeter) estimateLocked(p Profile) Cost {
 // Reserve books the estimate for p if it fits under both caps today, and under the sender's share of them. sender is
 // whose session it is; a reservation of the server's own (a person re-scoring a labelled session) passes "" with
 // system true and is held to the caps only.
-func (b *BudgetMeter) Reserve(p Profile, sender string, system bool, now time.Time) (Cost, bool) {
+//
+// inputTokens is the size of what will be judged (the scored invocations' text, about 4 bytes a token): every judge
+// prompt carries it, so the reservation is at least that many tokens per judge call, however cheap the profile's
+// earlier sessions were. A large session cannot slip past the caps on the average of small ones.
+func (b *BudgetMeter) Reserve(p Profile, sender string, system bool, inputTokens int64, now time.Time) (Cost, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rollLocked(now)
 	est := b.estimateLocked(p)
+	if p.UsesJudge() && inputTokens > 0 {
+		est.JudgeTokens = max(est.JudgeTokens, inputTokens*p.JudgeCalls())
+	}
 	if system {
 		return b.reserveLocked(est)
 	}

@@ -404,7 +404,7 @@ func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessio
 		invocations = invocations[len(invocations)-p.MaxInvocations:]
 	}
 	// A person asked for it: the server's own spend, held to the caps only.
-	reserved, ok := e.budget.Reserve(p, "", true, now)
+	reserved, ok := e.budget.Reserve(p, "", true, judgedTokens(invocations), now)
 	if !ok {
 		return nil, anchorBudget
 	}

@@ -164,11 +164,11 @@ func TestBudget_ReserveSettleAndDayRoll(t *testing.T) {
 	p := Profile{Kind: "rca", Evaluators: []Evaluator{{Name: "hallucinations_v1"}, {Name: "jev_grounded"}}}
 	now := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 
-	r1, ok := b.Reserve(p, "", false, now)
+	r1, ok := b.Reserve(p, "", false, 0, now)
 	if !ok || r1.JudgeTokens != firstJudgeTokens || r1.JevCalls != firstJevCalls {
 		t.Fatalf("first reserve = %+v %v", r1, ok)
 	}
-	if _, ok := b.Reserve(p, "", false, now); ok {
+	if _, ok := b.Reserve(p, "", false, 0, now); ok {
 		t.Error("jev cap 5 cannot take a second estimate of 3 while the first is reserved")
 	}
 	b.Settle(p, "", false, r1, &Cost{JudgeTokens: 2000, JevCalls: 1}, now)
@@ -176,7 +176,7 @@ func TestBudget_ReserveSettleAndDayRoll(t *testing.T) {
 		t.Errorf("after settle: %+v", st)
 	}
 	// The estimate is now the actual cost, so more sessions fit.
-	r2, ok := b.Reserve(p, "", false, now)
+	r2, ok := b.Reserve(p, "", false, 0, now)
 	if !ok || r2.JevCalls != 1 {
 		t.Errorf("second reserve = %+v %v", r2, ok)
 	}
@@ -511,7 +511,7 @@ func TestBudgetSenderShare(t *testing.T) {
 	spend := func(b *BudgetMeter, sender string) int {
 		n := 0
 		for i := 0; i < 100; i++ {
-			r, ok := b.Reserve(p, sender, false, now)
+			r, ok := b.Reserve(p, sender, false, 0, now)
 			if !ok {
 				break
 			}
@@ -533,7 +533,7 @@ func TestBudgetSenderShare(t *testing.T) {
 		t.Errorf("b scored %d after a, want 5", n)
 	}
 	// The server's own scoring is held to the cap only: it is spent now.
-	if _, ok := shared.Reserve(p, "", true, now); ok {
+	if _, ok := shared.Reserve(p, "", true, 0, now); ok {
 		t.Error("a system reservation passed a spent cap")
 	}
 	fixed := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000, SenderShare: 0.4})
@@ -543,14 +543,14 @@ func TestBudgetSenderShare(t *testing.T) {
 	// After a restart, today's spend of a sender still counts against its share.
 	restarted := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
 	restarted.Restore(Cost{JudgeTokens: 5000}, map[string]Cost{"a": {JudgeTokens: 5000}}, map[string]time.Time{"a": now, "b": now}, now)
-	if _, ok := restarted.Reserve(p, "a", false, now); ok {
+	if _, ok := restarted.Reserve(p, "a", false, 0, now); ok {
 		t.Error("a spent its share before the restart and got more after it")
 	}
-	if _, ok := restarted.Reserve(p, "b", false, now); !ok {
+	if _, ok := restarted.Reserve(p, "b", false, 0, now); !ok {
 		t.Error("b was refused with its share unused")
 	}
 	// The next day starts every sender at nothing.
-	if _, ok := restarted.Reserve(p, "a", false, now.Add(24*time.Hour)); !ok {
+	if _, ok := restarted.Reserve(p, "a", false, 0, now.Add(24*time.Hour)); !ok {
 		t.Error("a's share did not renew the next day")
 	}
 }
@@ -582,7 +582,7 @@ func TestBudgetSettleAcrossMidnight(t *testing.T) {
 	b := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
 	p := Profile{Kind: "chat", Evaluators: []Evaluator{{Name: "hallucinations_v1"}}}
 	night := time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)
-	r, ok := b.Reserve(p, "a", false, night)
+	r, ok := b.Reserve(p, "a", false, 0, night)
 	if !ok {
 		t.Fatal("reserve")
 	}
@@ -592,5 +592,24 @@ func TestBudgetSettleAcrossMidnight(t *testing.T) {
 	b.mu.Unlock()
 	if got == nil || got.JudgeTokens != 3000 {
 		t.Errorf("the sender's new day = %+v, want 3000 tokens", got)
+	}
+}
+
+// A session far larger than the profile's earlier ones is reserved at its size: it cannot pass the cap on their mean.
+func TestBudgetReservesAtLeastTheJudgedInput(t *testing.T) {
+	b := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
+	p := Profile{Kind: "chat", Evaluators: []Evaluator{{Name: "hallucinations_v1", NumSamples: 2}}}
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	r, ok := b.Reserve(p, "a", false, 0, now)
+	if !ok {
+		t.Fatal("first reserve")
+	}
+	b.Settle(p, "a", false, r, &Cost{JudgeTokens: 100}, now) // the profile looks cheap
+	if got, ok := b.Reserve(p, "a", false, 6000, now); ok || got.JudgeTokens != 0 {
+		t.Errorf("a 6000-token session judged twice (12000 of a 10000 cap) was reserved: %+v", got)
+	}
+	got, ok := b.Reserve(p, "a", false, 1000, now)
+	if !ok || got.JudgeTokens != 2000 {
+		t.Errorf("a 1000-token session = %+v %v, want 2000 reserved", got, ok)
 	}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -61,7 +62,9 @@ func newSignInServer(t *testing.T, bindings ...RoleBinding) *signInServer {
 	s.az.now = func() time.Time { return s.now }
 	s.az.register(top)
 	store := NewSessionStore(nil)
-	top.Handle(mcpPath, mcpRoute(signInSecret, nil, s.roles, "acme", nil, s.revoked, newMCPBackend(store, archive, nil, s.roles), s.az))
+	backend := newMCPBackend(store, archive, nil, s.roles)
+	backend.signIns = s.az
+	top.Handle(mcpPath, mcpRoute(signInSecret, nil, s.roles, "acme", nil, s.revoked, backend, s.az))
 	handler = securityHeaders(signedInOriginGuard("", top))
 	return s
 }
@@ -860,5 +863,46 @@ func TestMCPSignInCodeFromAnOldBrowserSignInIsRefused(t *testing.T) {
 	r := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier}, "client_id": {client}})
 	if r.status != 400 || !strings.Contains(r.body, "checked again") {
 		t.Errorf("trading the code = %d %s", r.status, r.body)
+	}
+}
+
+// An admin sees the sign-ins in force and ends one: its access token is refused at once and it cannot renew. Only
+// an admin may, over MCP and REST.
+func TestMCPSignInsAreListedAndEnded(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	bob := s.signInAs("bob")
+	admin := s.signInWithScope("ann", "ego:mcp.read ego:mcp.write ego:mcp.admin")
+	r := s.mcp(admin.access, "tools/call", `{"name":"list_mcp_signins","arguments":{}}`)
+	if r.status != 200 || !strings.Contains(r.body, `"username":"bob"`) || strings.Contains(r.body, bob.access) {
+		t.Fatalf("list = %d %s", r.status, r.body)
+	}
+	id, _ := s.az.identify(bob.access)
+	if r := s.mcp(bob.access, "tools/call", `{"name":"end_mcp_signin","arguments":{"signin_id":"`+id.TokenID+`"}}`); !strings.Contains(r.body, `"isError":true`) {
+		t.Errorf("a member ended a sign-in: %s", r.body)
+	}
+	if r := s.mcp(admin.access, "tools/call", `{"name":"end_mcp_signin","arguments":{"signin_id":"`+id.TokenID+`"}}`); !strings.Contains(r.body, `"ended":true`) {
+		t.Fatalf("end = %s", r.body)
+	}
+	if r := s.mcp(bob.access, "tools/list", ""); r.status != 401 {
+		t.Errorf("the ended sign-in's token = %d", r.status)
+	}
+	if r := s.refresh(bob); r.status != 400 {
+		t.Errorf("the ended sign-in renewed: %d", r.status)
+	}
+	if r := s.mcp(admin.access, "tools/call", `{"name":"end_mcp_signin","arguments":{"signin_id":"mcpg-none"}}`); !strings.Contains(r.body, `"isError":true`) {
+		t.Errorf("an unknown id was ended: %s", r.body)
+	}
+	// The REST twin, as the admin page calls it.
+	h := adminMCPSignInsHandler(s.az)
+	ctx := withRoleInfo(context.Background(), RoleInfo{Role: RoleAdmin, IsAdmin: true})
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/api/admin/mcp-signins", nil).WithContext(ctx))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"username":"bob"`) || !strings.Contains(rec.Body.String(), `"username":"ann"`) {
+		t.Errorf("GET = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/api/admin/mcp-signins", nil).WithContext(withRoleInfo(context.Background(), RoleInfo{Role: RoleMember})))
+	if rec.Code != 403 {
+		t.Errorf("GET by a member = %d", rec.Code)
 	}
 }

@@ -397,6 +397,40 @@ func (b *REST) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]b
 	return map[string]bool{"revoked": true, "listed": known}, nil
 }
 
+func (b *REST) ListMCPSignIns(ctx context.Context) ([]MCPSignIn, error) {
+	var raw []struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Client   string `json:"client"`
+		To       string `json:"to"`
+		Scope    string `json:"scope"`
+		SignedIn int64  `json:"signedIn"`
+		Checked  int64  `json:"checked"`
+		Expires  int64  `json:"expires"`
+	}
+	if err := b.get(ctx, "/api/admin/mcp-signins", &raw); err != nil {
+		return nil, err
+	}
+	at := func(s int64) string { return time.Unix(s, 0).UTC().Format(time.RFC3339) }
+	out := make([]MCPSignIn, len(raw))
+	for i, r := range raw {
+		out[i] = MCPSignIn{ID: r.ID, Username: r.Username, Client: r.Client, To: r.To, Scope: r.Scope,
+			SignedIn: at(r.SignedIn), Checked: at(r.Checked), Expires: at(r.Expires)}
+	}
+	return out, nil
+}
+
+func (b *REST) EndMCPSignIn(ctx context.Context, id string) (map[string]bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.ContainsAny(id, "/?#") {
+		return nil, fmt.Errorf("give the id list_mcp_signins answered with")
+	}
+	if err := b.request(ctx, http.MethodDelete, "/api/admin/mcp-signins/"+url.PathEscape(id), nil, nil); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ended": true}, nil
+}
+
 func (b *REST) ListAPITokens(ctx context.Context) ([]MintedAPIToken, error) {
 	var raw []struct {
 		ID        string   `json:"id"`
