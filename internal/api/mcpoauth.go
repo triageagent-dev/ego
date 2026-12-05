@@ -208,20 +208,20 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 		}
 	}
 	roles.setOnTeams(a.learnTeams)
+	roles.setOnSignIn(a.learnSignIn)
 	return a, nil
 }
 
 // learnTeams puts newly read team memberships into the person's sign-ins, so what a client holds never goes back to
-// teams they have since left. GitHub was just asked, so the sign-ins may refresh for another mcpRecheckAfter.
+// teams they have since left. It does not renew the GitHub check: a reading may come from a cache.
 func (a *mcpAuthorizer) learnTeams(username string, teams []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := a.now().Unix()
 	for _, g := range a.grants {
-		if !strings.EqualFold(g.Username, username) {
+		if !strings.EqualFold(g.Username, username) || (g.TeamsKnown && slices.Equal(g.Teams, teams)) {
 			continue
 		}
-		g.Teams, g.TeamsKnown, g.Checked = slices.Clone(teams), true, now
+		g.Teams, g.TeamsKnown = slices.Clone(teams), true
 		if err := a.saveLocked(g, nil); err != nil {
 			logx.Errorf("mcp sign-in: %v", err)
 		}
@@ -230,6 +230,22 @@ func (a *mcpAuthorizer) learnTeams(username string, teams []string) {
 		if strings.EqualFold(c.grant.Username, username) {
 			c.grant.Teams, c.grant.TeamsKnown = slices.Clone(teams), true
 			a.codes[k] = c
+		}
+	}
+}
+
+// learnSignIn renews the GitHub check of the person's sign-ins: they just signed in in the browser, after GitHub
+// confirmed their org membership, so the sign-ins may renew for another mcpRecheckAfter.
+func (a *mcpAuthorizer) learnSignIn(username string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now().Unix()
+	for _, g := range a.grants {
+		if strings.EqualFold(g.Username, username) {
+			g.Checked = now
+			if err := a.saveLocked(g, nil); err != nil {
+				logx.Errorf("mcp sign-in: %v", err)
+			}
 		}
 	}
 }
@@ -370,6 +386,11 @@ func (a *mcpAuthorizer) redirectAllowed(raw string) bool {
 		return false
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
+		// An app's own scheme. Schemes a browser gives to content or files are never an app's.
+		switch strings.ToLower(u.Scheme) {
+		case "javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss", "filesystem", "view-source":
+			return false
+		}
 		return true
 	}
 	if isLoopbackHost(u.Hostname()) {
@@ -543,6 +564,10 @@ func grantedScope(requested string, info RoleInfo) string {
 		out = append(out, scopeMCPWrite)
 	}
 	if slices.Contains(asked, scopeMCPAdmin) && info.IsAdmin {
+		// Admin includes write: an admin's app never ends up able to change access but not to label.
+		if !slices.Contains(out, scopeMCPWrite) {
+			out = append(out, scopeMCPWrite)
+		}
 		out = append(out, scopeMCPAdmin)
 	}
 	return strings.Join(out, " ")
@@ -682,7 +707,9 @@ func (a *mcpAuthorizer) writeConsent(w http.ResponseWriter, target *url.URL, req
 		app = "An app that did not register here"
 	}
 	back := target.Scheme + ":"
-	if target.Scheme == "http" || target.Scheme == "https" {
+	// A CSP host source has no IPv6 literal, so an app listening on [::1] is named by its scheme: the address the
+	// form's answer goes to is this server's choice, already checked, not the page's.
+	if (target.Scheme == "http" || target.Scheme == "https") && !strings.Contains(target.Hostname(), ":") {
 		back = target.Scheme + "://" + target.Host
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+back)
@@ -1021,6 +1048,10 @@ func adminMCPSignInsHandler(a *mcpAuthorizer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !roleInfoOrOpen(r.Context()).IsAdmin {
 			writeRoleForbidden(w)
+			return
+		}
+		if a == nil {
+			writeEvaluateError(w, http.StatusServiceUnavailable, "MCP sign-in is off on this server")
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

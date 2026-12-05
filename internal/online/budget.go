@@ -10,6 +10,8 @@ import (
 type Cost struct {
 	JudgeTokens int64 `json:"judgeTokens"`
 	JevCalls    int64 `json:"jevCalls"`
+	// day is the UTC day a reservation was booked to (Reserve sets it): Settle takes it off that day's count only.
+	day string
 }
 
 // BudgetMeter meters judge spend against the daily caps. Before a session is
@@ -143,6 +145,7 @@ func (b *BudgetMeter) Reserve(p Profile, sender string, system bool, inputTokens
 	if ok {
 		mine.JudgeTokens += got.JudgeTokens
 		mine.JevCalls += got.JevCalls
+		got.day = b.day
 	}
 	return got, ok
 }
@@ -189,11 +192,11 @@ func (b *BudgetMeter) Settle(p Profile, sender string, system bool, reserved Cos
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !system {
-		day := b.day
 		b.rollLocked(now)
-		// Looked up after the roll, which may drop the sender's entry.
+		// Looked up after the roll, which may drop the sender's entry. A reservation of an earlier day was already
+		// cleared with that day, whichever call rolled it.
 		mine := b.senderLocked(sender)
-		if day == b.day {
+		if reserved.day == b.day {
 			mine.JudgeTokens -= reserved.JudgeTokens
 			mine.JevCalls -= reserved.JevCalls
 		}
@@ -234,6 +237,7 @@ func (b *BudgetMeter) Restore(spent Cost, bySender map[string]Cost, seen map[str
 	defer b.mu.Unlock()
 	b.rollLocked(now)
 	b.spent = spent
+	b.bySender = map[string]*Cost{}
 	for s, c := range bySender {
 		mine := b.senderLocked(s)
 		mine.JudgeTokens += c.JudgeTokens

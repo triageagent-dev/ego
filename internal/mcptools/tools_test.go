@@ -404,3 +404,26 @@ func TestListTenantsFindsAKeyByName(t *testing.T) {
 		t.Errorf("query nowhere = %s, text %q, want an empty list", none, text(res))
 	}
 }
+
+// Over stdio a revocation goes through when the server has no token list (an older one) and answers without listed.
+func TestRESTRevokeAPITokenDoesNotNeedTheList(t *testing.T) {
+	posted := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/admin/revocations":
+			posted = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"revoked":true},"error":null}`))
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+	out, err := NewREST(srv.URL, "t", srv.Client()).RevokeAPIToken(context.Background(), "tok-AAAAAAAAAAAAAAAAAAAAAA")
+	if err != nil || !posted || !out["revoked"] {
+		t.Fatalf("revoke = %v, %v (posted %v)", out, err, posted)
+	}
+	if _, has := out["listed"]; has {
+		t.Errorf("listed answered without a list: %v", out)
+	}
+}

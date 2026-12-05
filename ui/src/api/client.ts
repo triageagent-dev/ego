@@ -693,11 +693,12 @@ export async function listApiTokens(): Promise<ListedApiToken[]> {
 }
 
 /** Cuts off one API token by its id: what uses it is refused at once. */
-export async function revokeApiToken(id: string): Promise<void> {
+export async function revokeApiToken(id: string, expiresAt: number): Promise<void> {
+  // The expiry lets ego drop the entry once the token would have expired anyway.
   const response = await fetch(`${API_BASE_URL}/admin/revocations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tokenId: id }),
+    body: JSON.stringify({ tokenId: id, expiry: expiresAt }),
   });
   if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to revoke the API token'));
 }

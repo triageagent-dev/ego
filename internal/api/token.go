@@ -224,8 +224,10 @@ func (r *revocations) RevokeToken(id string, expiry int64) error {
 	return err
 }
 
-// RevokeSubject stops every token issued to subject up to now from being accepted. Tokens minted afterwards
-// work, so this is also how a user is signed out everywhere without locking them out.
+// RevokeSubject stops every token issued to subject up to now from being accepted, and every API token that
+// subject minted up to now (the minter rule in revokedLocked), service tokens included. Tokens issued afterwards work,
+// so a person is signed out everywhere without being locked out, except with a raw GitHub token: that carries no issue
+// time, so it stays refused while the revocation is held.
 func (r *revocations) RevokeSubject(subject string, now time.Time) error {
 	key := strings.ToLower(subject)
 	r.mu.Lock()

@@ -1,6 +1,7 @@
 package online
 
 import (
+	"github.com/triageagent-dev/ego/internal/logx"
 	"math"
 	"strings"
 	"sync"
@@ -112,12 +113,20 @@ type stream struct {
 	last time.Time
 }
 
-// maxPairsPerSender bounds the (tenant, kind) pairs one sender keeps in the sampler: names are the sender's to choose,
-// and each pair has its own hourly allowance. streamMemory is how long an idle pair is kept.
+// defaultMaxPairsPerSender bounds the (tenant, kind) pairs one sender keeps in the sampler (Sampling.MaxPairsPerSender):
+// names are the sender's to choose, and each pair has its own hourly allowance. streamMemory is how long an idle pair
+// is kept.
 const (
-	maxPairsPerSender = 256
-	streamMemory      = 48 * time.Hour
+	defaultMaxPairsPerSender = 1024
+	streamMemory             = 48 * time.Hour
 )
+
+func (s *Sampler) maxPairsLocked() int {
+	if s.cfg.MaxPairsPerSender > 0 {
+		return s.cfg.MaxPairsPerSender
+	}
+	return defaultMaxPairsPerSender
+}
 
 // seenKey is what the duplicate check remembers of a session: one tenant's session never makes another's a repeat.
 func (f Features) seenKey() string { return f.Tenant + "\x00" + f.Fingerprint }
@@ -129,10 +138,12 @@ type Sampler struct {
 	streams   map[string]*stream
 	seen      map[string]time.Time // seenKey -> last sampled
 	lastPrune time.Time
+	// warned is the day a sender was last warned of reaching maxPairsPerSender.
+	warned map[string]string
 }
 
 func NewSampler(cfg Sampling) *Sampler {
-	return &Sampler{cfg: cfg, streams: map[string]*stream{}, seen: map[string]time.Time{}}
+	return &Sampler{cfg: cfg, streams: map[string]*stream{}, seen: map[string]time.Time{}, warned: map[string]string{}}
 }
 
 // Decide samples or skips one session, and folds it into the kind's
@@ -189,7 +200,12 @@ func (s *Sampler) DecideCapped(f Features, perHour float64, perDay int, now time
 	defer s.mu.Unlock()
 	s.pruneLocked(now)
 
-	if s.streams[f.Tenant+"\x00"+f.Kind] == nil && s.pairsOfLocked(SenderOf(f.Tenant)) >= maxPairsPerSender {
+	if s.streams[f.Tenant+"\x00"+f.Kind] == nil && s.pairsOfLocked(SenderOf(f.Tenant)) >= s.maxPairsLocked() {
+		sender, day := SenderOf(f.Tenant), now.UTC().Format(time.DateOnly)
+		if s.warned[sender] != day {
+			s.warned[sender] = day
+			logx.Warnf("online: sender %q has %d (tenant, kind) pairs in use, the most sampling.maxPairsPerSender allows; sessions of new pairs are not scored", sender, s.maxPairsLocked())
+		}
 		return Decision{Skip: SkipPairs}
 	}
 	st := s.streamLocked(f.Tenant, f.Kind)

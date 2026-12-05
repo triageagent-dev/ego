@@ -111,6 +111,9 @@ type Sampling struct {
 	DedupWindow         Duration `json:"dedupWindow"`
 	// Trivial keeps greetings and the like out of the sample; see Features.NotWorthJudging.
 	Trivial Trivial `json:"trivial"`
+	// MaxPairsPerSender bounds the (tenant, kind) pairs one sender keeps in the sampler, each with its own hourly
+	// allowance; 0 is the default, 1024. A session of a new pair past it is skipped as too_many_pairs, with a warning.
+	MaxPairsPerSender int `json:"maxPairsPerSender,omitempty"`
 }
 
 // Trivial is the "not worth judging" rule: a session with no tool calls whose first user message is at most

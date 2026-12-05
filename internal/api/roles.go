@@ -123,6 +123,8 @@ type RoleStore struct {
 	onChange func()
 	// onTeams hears every reading of a person's teams (mcpoauth.go keeps its sign-ins current with it).
 	onTeams func(username string, teams []string)
+	// onSignIn hears every browser sign-in (mcpoauth.go renews the person's MCP sign-ins' GitHub check with it).
+	onSignIn func(username string)
 }
 
 // SetOnChange registers fn to run after every change to a binding.
@@ -366,6 +368,24 @@ func (s *RoleStore) setTeams(username string, teams []string) {
 	s.mu.Unlock()
 	if learned != nil {
 		learned(username, teams)
+	}
+}
+
+// setOnSignIn registers fn to hear every browser sign-in, made right after GitHub confirmed the person's org
+// membership.
+func (s *RoleStore) setOnSignIn(fn func(username string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onSignIn = fn
+}
+
+// signedIn tells the listener that GitHub just confirmed username at a browser sign-in.
+func (s *RoleStore) signedIn(username string) {
+	s.mu.Lock()
+	fn := s.onSignIn
+	s.mu.Unlock()
+	if fn != nil {
+		fn(username)
 	}
 }
 

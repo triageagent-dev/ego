@@ -405,7 +405,8 @@ you start the connection again from the app afterwards.
   `end_mcp_signin` (REST: `GET /api/admin/mcp-signins`, `DELETE /api/admin/mcp-signins/{id}`).
 - Org membership and teams are read from GitHub when you sign in in the browser. A sign-in renews only for 24 hours
   after that; then the app sends you through the browser again, so somebody who left the org or a team loses what it
-  gave them within a day. To cut somebody off sooner, remove their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
+  gave them within a day. To cut somebody off sooner, remove their role binding, or revoke them (this also revokes
+  every API token they minted, service tokens included, and refuses their raw GitHub tokens while it is held): `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
   with `{"tokenId":"<signInId>"}`, the id its `mcp.signin` audit line shows. Signing out of the web UI does not end
   it. Replacing the session secret ends every sign-in.
 - Apps on your own device (a `localhost` callback, or the app's own URI scheme with a host) may sign in. A hosted app

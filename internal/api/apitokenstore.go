@@ -2,8 +2,10 @@ package api
 
 import (
 	"database/sql"
+
 	"encoding/json"
 	"fmt"
+	"github.com/triageagent-dev/ego/internal/logx"
 	"sort"
 	"strings"
 	"time"
@@ -87,10 +89,13 @@ func (r *revocations) recordMint(m mintedToken) error {
 	}
 	// Stored first: a token that could not be stored is not handed out, so it must not be listed either.
 	if r.archive != nil {
-		if err := r.archive.saveMintedToken(m); err != nil {
-			return err
-		}
+		// Cleanup first and never fatal: the save is what decides whether the token is handed out, so a token in the
+		// store is always one that was.
 		if err := r.archive.dropMintedTokens(expired); err != nil {
+			logx.Warnf("api tokens: removing expired entries: %v", err)
+			expired = nil
+		}
+		if err := r.archive.saveMintedToken(m); err != nil {
 			return err
 		}
 	}
