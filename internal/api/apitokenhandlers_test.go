@@ -359,3 +359,39 @@ func TestMintAPITokenTool(t *testing.T) {
 		}
 	}
 }
+
+// What mint_api_token made, revoke_api_token cuts off: the token is refused at once, only an admin may revoke, and
+// only by a tok- id, never the token itself.
+func TestRevokeAPIToken_CutsOffAMintedToken(t *testing.T) {
+	revoked, err := newRevocations(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &mcpBackend{sessionSecret: apiTokenTestSecret, revoked: revoked}
+	admin := withRoleInfo(context.Background(), tokenAdmin)
+	minted, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "panels", Tenants: []string{"acme/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, ok := parseToken(minted.Token, apiTokenTestSecret)
+	if !ok || revoked.revoked(tok) {
+		t.Fatal("setup: the minted token is not valid")
+	}
+
+	viewer := withRoleInfo(context.Background(), RoleInfo{Role: RoleViewer})
+	if _, err := b.RevokeAPIToken(viewer, minted.ID); err == nil {
+		t.Error("a viewer revoked a token")
+	}
+	if _, err := b.RevokeAPIToken(admin, minted.Token); err == nil {
+		t.Error("the token itself was taken as an id")
+	}
+	if out, err := b.RevokeAPIToken(admin, minted.ID); err != nil || !out["revoked"] {
+		t.Fatalf("revoke = %v, %v", out, err)
+	}
+	if !revoked.revoked(tok) {
+		t.Error("the revoked token is still accepted")
+	}
+	if _, err := (&mcpBackend{}).RevokeAPIToken(admin, minted.ID); err == nil || !strings.Contains(err.Error(), "--session-secret") {
+		t.Errorf("no revocation store: %v", err)
+	}
+}

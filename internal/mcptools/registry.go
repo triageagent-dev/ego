@@ -477,7 +477,7 @@ func Tools(b Backend, o Options) []server.ServerTool {
 					"limited to the tenants you name), for a service that reads ego's data. It "+
 					"is never an admin token. The token is in the answer once and cannot be read again: put it in a secret "+
 					"store, never into a chat or a log. It works until it expires; cut one off earlier with the id this "+
-					"answers (POST /api/admin/revocations). Requires the caller to be an admin."),
+					"answers with revoke_api_token. Requires the caller to be an admin."),
 				mcp.WithString("name", mcp.Required(),
 					mcp.Description("Label for the token, e.g. \"reporting-service\": shown wherever the token authenticates.")),
 				mcp.WithString("role",
@@ -498,6 +498,14 @@ func Tools(b Backend, o Options) []server.ServerTool {
 				mcp.WithString("token_id", mcp.Required(),
 					mcp.Description("ID of the token to revoke (st-...), never the token itself.")),
 			), Handler: revokeSenderTokenHandler(b)},
+
+			server.ServerTool{Tool: mcp.NewTool("revoke_api_token",
+				hints(false, true, true, false),
+				mcp.WithDescription("Revoke an API token by its ID (the tok-... id mint_api_token answered with): whatever "+
+					"reads with it is refused at once. Requires the caller to be an admin."),
+				mcp.WithString("token_id", mcp.Required(),
+					mcp.Description("ID of the token to revoke (tok-...), never the token itself.")),
+			), Handler: revokeAPITokenHandler(b)},
 
 			server.ServerTool{Tool: mcp.NewTool("purge_sessions",
 				hints(false, true, true, false),
@@ -1122,6 +1130,20 @@ func revokeSenderTokenHandler(b Backend) server.ToolHandlerFunc {
 			return toolError(err)
 		}
 		out, err := b.RevokeSenderToken(ctx, sender, id)
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func revokeAPITokenHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("token_id")
+		if err != nil {
+			return toolError(err)
+		}
+		out, err := b.RevokeAPIToken(ctx, id)
 		if err != nil {
 			return toolError(err)
 		}

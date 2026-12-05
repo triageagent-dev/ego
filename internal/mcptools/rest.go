@@ -374,6 +374,16 @@ func (b *REST) RevokeSenderToken(ctx context.Context, sender, tokenID string) (m
 	return out, nil
 }
 
+func (b *REST) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error) {
+	if !strings.HasPrefix(tokenID, "tok-") {
+		return nil, fmt.Errorf("an API token id starts with tok-")
+	}
+	if err := b.post(ctx, "/api/admin/revocations", map[string]any{"tokenId": tokenID}, nil); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"revoked": true}, nil
+}
+
 func (b *REST) MintAPIToken(ctx context.Context, in APITokenInput) (*APIToken, error) {
 	body := map[string]any{"name": in.Name, "tenants": in.Tenants}
 	if in.Role != "" {

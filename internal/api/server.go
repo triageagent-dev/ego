@@ -339,6 +339,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mcpTools.names = tenantNames
 	mcpTools.senders = senderStore
 	mcpTools.sessionSecret = sessionSecret
+	mcpTools.revoked = revoked
 	mcpSignIn, err := newMCPAuthorizer(githubOAuth, roleStore, revoked, proxies, archive)
 	if err != nil {
 		return fmt.Errorf("MCP sign-in: %w", err)

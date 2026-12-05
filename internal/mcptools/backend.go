@@ -50,6 +50,9 @@ type Backend interface {
 	// RevokeSenderToken answers revoke_sender_token: deletes one ingest token of a sender, so what uses it is refused
 	// at once. Requires an admin.
 	RevokeSenderToken(ctx context.Context, sender, tokenID string) (map[string]bool, error)
+	// RevokeAPIToken answers revoke_api_token: cuts off one API token by its id (the tok-… id mint_api_token
+	// answered with), so what uses it is refused at once. Requires an admin.
+	RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error)
 
 	// PurgeSessions answers purge_sessions: removes single sessions by id, with their ledger rows and scores, and
 	// nothing else of their tenants. Requires an admin.
