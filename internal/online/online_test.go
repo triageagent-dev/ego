@@ -557,9 +557,9 @@ func TestBudgetSenderShare(t *testing.T) {
 
 // A sender cannot grow the sampler without bound by inventing tenant labels or kinds, and idle pairs are forgotten.
 func TestSamplerBoundsPairsPerSender(t *testing.T) {
-	s := NewSampler(Sampling{PerKindPerHour: 10})
+	s := NewSampler(Sampling{PerKindPerHour: 10, MaxPairsPerSender: 50})
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	for i := 0; i < maxPairsPerSender; i++ {
+	for i := 0; i < 50; i++ {
 		f := Features{Tenant: "evil/t" + strconv.Itoa(i), Kind: "chat", Fingerprint: strconv.Itoa(i)}
 		if d := s.DecideCapped(f, 0, 0, now); d.Skip == SkipPairs {
 			t.Fatalf("pair %d refused", i)
@@ -611,5 +611,40 @@ func TestBudgetReservesAtLeastTheJudgedInput(t *testing.T) {
 	got, ok := b.Reserve(p, "a", false, 1000, now)
 	if !ok || got.JudgeTokens != 2000 {
 		t.Errorf("a 1000-token session = %+v %v, want 2000 reserved", got, ok)
+	}
+}
+
+func TestSamplerPairBoundDefault(t *testing.T) {
+	if got := NewSampler(Sampling{}).maxPairsLocked(); got != defaultMaxPairsPerSender {
+		t.Errorf("default bound = %d", got)
+	}
+}
+
+// A reservation booked yesterday is not taken off today's count, whichever call rolled the day.
+func TestBudgetSettleAfterAnotherCallRolledTheDay(t *testing.T) {
+	b := NewBudgetMeter(Budget{JudgeTokensPerDay: 100_000})
+	p := Profile{Kind: "chat", Evaluators: []Evaluator{{Name: "hallucinations_v1"}}}
+	night := time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)
+	first, _ := b.Reserve(p, "a", false, 5000, night)
+	morning := night.Add(90 * time.Second)
+	second, _ := b.Reserve(p, "a", false, 0, morning)
+	b.Settle(p, "a", false, second, &Cost{JudgeTokens: 3000}, morning)
+	b.Settle(p, "a", false, first, &Cost{JudgeTokens: 3000}, morning)
+	b.mu.Lock()
+	got := b.bySender["a"].JudgeTokens
+	b.mu.Unlock()
+	if got != 6000 {
+		t.Errorf("sender a today = %d, want 6000", got)
+	}
+}
+
+func TestBudgetRestoreReplacesPerSender(t *testing.T) {
+	b := NewBudgetMeter(Budget{JudgeTokensPerDay: 100_000})
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		b.Restore(Cost{JudgeTokens: 500}, map[string]Cost{"a": {JudgeTokens: 500}}, nil, now)
+	}
+	if got := b.bySender["a"].JudgeTokens; got != 500 {
+		t.Errorf("after two restores = %d", got)
 	}
 }

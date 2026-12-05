@@ -345,10 +345,11 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		return fmt.Errorf("MCP sign-in: %w", err)
 	}
 	mcpTools.signIns = mcpSignIn
+	// Mounted with sign-in off too, so a client is told so rather than given the page.
+	mux.HandleFunc("/api/admin/mcp-signins", adminMCPSignInsHandler(mcpSignIn))
+	mux.HandleFunc("/api/admin/mcp-signins/{id}", adminMCPSignInsHandler(mcpSignIn))
 	if mcpSignIn != nil {
 		mcpSignIn.register(topMux)
-		mux.HandleFunc("/api/admin/mcp-signins", adminMCPSignInsHandler(mcpSignIn))
-		mux.HandleFunc("/api/admin/mcp-signins/{id}", adminMCPSignInsHandler(mcpSignIn))
 		logx.Infof("MCP clients may sign in at %s%s (a sign-in lasts at most %s)", githubOAuth.PublicURL, mcpPath, mcpSignIn.signInTTL)
 	}
 	topMux.Handle(mcpPath, mcpRoute(sessionSecret, senderStore, roleStore, roleOrg, ghTokens, revoked, mcpTools, mcpSignIn))

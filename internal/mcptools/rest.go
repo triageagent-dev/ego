@@ -383,18 +383,20 @@ func (b *REST) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]b
 	if !apiTokenID.MatchString(tokenID) {
 		return nil, fmt.Errorf("not an API token id: an id is tok- and 22 letters, digits, - or _")
 	}
-	listed, err := b.ListAPITokens(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Revoked first, whatever the list says: an older server has no list, and a list that fails to load must not keep
+	// a leaked token alive.
 	if err := b.post(ctx, "/api/admin/revocations", map[string]any{"tokenId": tokenID}, nil); err != nil {
 		return nil, err
 	}
-	known := false
-	for _, t := range listed {
-		known = known || t.ID == tokenID
+	out := map[string]bool{"revoked": true}
+	if listed, err := b.ListAPITokens(ctx); err == nil {
+		known := false
+		for _, t := range listed {
+			known = known || t.ID == tokenID
+		}
+		out["listed"] = known
 	}
-	return map[string]bool{"revoked": true, "listed": known}, nil
+	return out, nil
 }
 
 func (b *REST) ListMCPSignIns(ctx context.Context) ([]MCPSignIn, error) {

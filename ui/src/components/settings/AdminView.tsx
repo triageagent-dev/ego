@@ -339,7 +339,7 @@ const ApiTokens: React.FC<{ onError: (e: string) => void }> = ({ onError }) => {
                     okButtonProps={{ danger: true }}
                     onConfirm={async () => {
                       try {
-                        await revokeApiToken(t.id);
+                        await revokeApiToken(t.id, t.expiresAt);
                         await load();
                       } catch (e) {
                         onError(e instanceof Error ? e.message : String(e));

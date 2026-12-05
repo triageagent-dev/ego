@@ -239,6 +239,9 @@ func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.Hand
 			}
 		}
 
+		if roleStore != nil {
+			roleStore.signedIn(username)
+		}
 		cfg.auditf("auth: GitHub OAuth: %s authenticated (member of %s)", username, cfg.Org)
 		setCookie(w, sessionCookieName, mintSessionCookie(username, cfg.SessionSecret), sessionTTL)
 		deleteCookie(w, stateCookieName)

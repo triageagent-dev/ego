@@ -105,6 +105,7 @@ func (s *signInServer) do(method, path string, body string, headers map[string]s
 
 func (s *signInServer) session(user string) string {
 	s.roles.setTeams(user, nil)
+	s.roles.signedIn(user)
 	return sessionCookieName + "=" + mintSessionCookie(user, signInSecret)
 }
 
@@ -410,6 +411,10 @@ func TestMCPSignInRedirects(t *testing.T) {
 		"data:text/html,x":                              false,
 		"microsoft-edge:https://evil.example/cb":        false,
 		"com.example.app:/callback":                     false,
+		"javascript://x/alert(1)":                       false,
+		"data://x/y":                                    false,
+		"file://localhost/etc/passwd":                   false,
+		"vbscript://x/y":                                false,
 		"http://localhost:1/cb#frag":                    false,
 		"/relative":                                     false,
 		// A letter that folds to a listed host's, as it is and percent-encoded.
@@ -844,7 +849,15 @@ func TestMCPSignInRechecksMembership(t *testing.T) {
 	s2 := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	again := s2.signInAs("bob")
 	s2.now = s2.now.Add(mcpRecheckAfter - time.Minute)
-	s2.roles.setTeams("bob", nil)
+	s2.roles.setTeams("bob", nil) // a cached team reading renews nothing
+	s2.now = s2.now.Add(2 * time.Hour)
+	if r := s2.refresh(again); r.status != 400 {
+		t.Fatalf("a team reading renewed the GitHub check: %d %s", r.status, r.body)
+	}
+	s2 = newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	again = s2.signInAs("bob")
+	s2.now = s2.now.Add(mcpRecheckAfter - time.Minute)
+	s2.roles.signedIn("bob") // a browser sign-in, after GitHub confirmed the org
 	s2.now = s2.now.Add(2 * time.Hour)
 	if r := s2.refresh(again); r.status != 200 {
 		t.Errorf("refresh after a new browser sign-in = %d %s", r.status, r.body)
@@ -904,5 +917,26 @@ func TestMCPSignInsAreListedAndEnded(t *testing.T) {
 	h(rec, httptest.NewRequest(http.MethodGet, "/api/admin/mcp-signins", nil).WithContext(withRoleInfo(context.Background(), RoleInfo{Role: RoleMember})))
 	if rec.Code != 403 {
 		t.Errorf("GET by a member = %d", rec.Code)
+	}
+}
+
+// An app listening on IPv6 loopback is named by its scheme in the consent page's form-action, as a CSP host source
+// cannot hold an IPv6 literal; an admin scope comes with write; the sign-ins route answers when sign-in is off.
+func TestMCPSignInEdges(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	v6 := "http://[::1]:5173/cb"
+	client := s.registerClient(v6)
+	page := s.authorize(s.session("bob"), client, v6, "")
+	if csp := page.header.Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' http:") || strings.Contains(csp, "[::1]") {
+		t.Errorf("IPv6 consent CSP = %q", csp)
+	}
+	if got := grantedScope(scopeMCPAdmin, RoleInfo{Role: RoleAdmin, IsAdmin: true}); got != "ego:mcp.read ego:mcp.write ego:mcp.admin" {
+		t.Errorf("admin alone = %q", got)
+	}
+	rec := httptest.NewRecorder()
+	adminMCPSignInsHandler(nil)(rec, httptest.NewRequest(http.MethodGet, "/api/admin/mcp-signins", nil).WithContext(
+		withRoleInfo(context.Background(), RoleInfo{Role: RoleAdmin, IsAdmin: true})))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "off") {
+		t.Errorf("sign-in off = %d %s", rec.Code, rec.Body.String())
 	}
 }

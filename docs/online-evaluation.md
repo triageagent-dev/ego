@@ -60,7 +60,7 @@ A session is scored only when a profile matches its kind (section 2). Then:
    by default all of it while only one sender has sent in the last week, and half
    once several have, so no sender can use up the day for the others. `1` turns the
    share off. Today's spend per sender is restored after a restart. A sender keeps
-   at most 256 (tenant, kind) pairs in the sampler, each with its own hourly
+   at most `sampling.maxPairsPerSender` (default 1024) (tenant, kind) pairs in the sampler, each with its own hourly
    allowance; a new pair past that is skipped as `too_many_pairs`, and a pair idle
    for two days is forgotten. A reservation is at least the size of what is judged
    (the scored turns' user text, answer and context documents, about 4 bytes a
