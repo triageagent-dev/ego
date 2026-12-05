@@ -26,6 +26,8 @@ type mcpBackend struct {
 	senders *SenderStore
 	// sessionSecret signs the API tokens mint_api_token creates; "" (no login, or a test) mints none.
 	sessionSecret string
+	// revoked records the API tokens revoke_api_token cuts off; nil (no session secret, or a test) revokes none.
+	revoked *revocations
 }
 
 // newMCPBackend returns the in-process mcptools.Backend. archive, online and roles may be nil, as they are when
@@ -363,6 +365,28 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 		"tenants", strings.Join(out.Tenants, ","), "tokenId", out.ID, "expiresAt", out.ExpiresAt, "via", "mcp")
 	return &mcptools.APIToken{Token: out.Token, ID: out.ID, Name: out.Name, Role: string(out.Role),
 		Tenants: out.Tenants, ExpiresAt: out.ExpiresAt}, nil
+}
+
+// apiTokenRevocationKeep is how long a revoked API token's entry is kept: past the longest life a minted token has
+// (365 days), after which the token has expired anyway.
+const apiTokenRevocationKeep = 366 * 24 * time.Hour
+
+func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.revoked == nil {
+		return nil, errors.New("token revocation requires --session-secret to be enabled")
+	}
+	tokenID = strings.TrimSpace(tokenID)
+	if !strings.HasPrefix(tokenID, "tok-") {
+		return nil, errors.New("an API token id starts with tok- (the id mint_api_token answered with, never the token)")
+	}
+	if err := b.revoked.RevokeToken(tokenID, time.Now().Add(apiTokenRevocationKeep).Unix()); err != nil {
+		return nil, fmt.Errorf("failed to record the revocation: %w", err)
+	}
+	auditLog(ctx, "revocation.add", "tokenId", tokenID, "via", "mcp")
+	return map[string]bool{"revoked": true}, nil
 }
 
 func (b *mcpBackend) EgoScore(ctx context.Context, q mcptools.ActivityQuery) ([]mcptools.TurnScore, error) {
