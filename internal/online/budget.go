@@ -182,9 +182,10 @@ func (b *BudgetMeter) Settle(p Profile, sender string, system bool, reserved Cos
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !system {
-		mine := b.senderLocked(sender)
 		day := b.day
 		b.rollLocked(now)
+		// Looked up after the roll, which may drop the sender's entry.
+		mine := b.senderLocked(sender)
 		if day == b.day {
 			mine.JudgeTokens -= reserved.JudgeTokens
 			mine.JevCalls -= reserved.JevCalls

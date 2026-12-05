@@ -847,3 +847,18 @@ func TestMCPSignInRechecksMembership(t *testing.T) {
 		t.Errorf("refresh after a new browser sign-in = %d %s", r.status, r.body)
 	}
 }
+
+// A code allowed from a browser sign-in at the edge of the recheck window is not traded for a grant that is over at
+// once.
+func TestMCPSignInCodeFromAnOldBrowserSignInIsRefused(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	cookie := s.session("bob")
+	client := s.registerClient(testRedirect)
+	s.now = time.Now().Add(mcpRecheckAfter - time.Minute)
+	code := s.codeFor(cookie, client)
+	s.now = s.now.Add(2 * time.Minute)
+	r := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier}, "client_id": {client}})
+	if r.status != 400 || !strings.Contains(r.body, "checked again") {
+		t.Errorf("trading the code = %d %s", r.status, r.body)
+	}
+}

@@ -82,18 +82,23 @@ func (r *revocations) recordMint(m mintedToken) error {
 	var expired []string
 	for id, have := range r.minted {
 		if have.ExpiresAt <= now {
-			delete(r.minted, id)
 			expired = append(expired, id)
 		}
 	}
+	// Stored first: a token that could not be stored is not handed out, so it must not be listed either.
+	if r.archive != nil {
+		if err := r.archive.saveMintedToken(m); err != nil {
+			return err
+		}
+		if err := r.archive.dropMintedTokens(expired); err != nil {
+			return err
+		}
+	}
+	for _, id := range expired {
+		delete(r.minted, id)
+	}
 	r.minted[m.ID] = m
-	if r.archive == nil {
-		return nil
-	}
-	if err := r.archive.dropMintedTokens(expired); err != nil {
-		return err
-	}
-	return r.archive.saveMintedToken(m)
+	return nil
 }
 
 // mintedTokenView is one entry of the list as an admin sees it.
@@ -113,7 +118,7 @@ func (r *revocations) listMinted() []mintedTokenView {
 	out := make([]mintedTokenView, 0, len(r.minted))
 	for _, m := range r.minted {
 		if m.ExpiresAt > now {
-			out = append(out, mintedTokenView{mintedToken: m, Revoked: r.revokedLocked(authToken{ID: m.ID, IssuedAt: m.IssuedAt})})
+			out = append(out, mintedTokenView{mintedToken: m, Revoked: r.revokedLocked(authToken{ID: m.ID, Username: m.Name, IssuedAt: m.IssuedAt})})
 		}
 	}
 	r.mu.Unlock()

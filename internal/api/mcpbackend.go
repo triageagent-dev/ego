@@ -375,8 +375,8 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 // (365 days), after which the token has expired anyway.
 const apiTokenRevocationKeep = 366 * 24 * time.Hour
 
-// apiTokenID is the shape of the id newRandomID("tok") makes. ego keeps no list of minted API tokens, so the shape is
-// all it can check: a mistyped id is refused rather than answered as revoked.
+// apiTokenID is the shape of the id newRandomID("tok") makes. An id of another shape is refused rather than answered
+// as revoked; one of this shape that ego has no record of is revoked and answered with listed false.
 var apiTokenID = regexp.MustCompile(`^tok-[A-Za-z0-9_-]{22}$`)
 
 func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error) {

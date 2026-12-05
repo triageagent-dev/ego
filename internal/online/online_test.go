@@ -576,3 +576,21 @@ func TestSamplerBoundsPairsPerSender(t *testing.T) {
 		t.Error("idle pairs were not forgotten")
 	}
 }
+
+// A reservation of nothing that crosses midnight settles against the sender's new day, not a dropped entry.
+func TestBudgetSettleAcrossMidnight(t *testing.T) {
+	b := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
+	p := Profile{Kind: "chat", Evaluators: []Evaluator{{Name: "hallucinations_v1"}}}
+	night := time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)
+	r, ok := b.Reserve(p, "a", false, night)
+	if !ok {
+		t.Fatal("reserve")
+	}
+	b.Settle(p, "a", false, r, &Cost{JudgeTokens: 3000}, night.Add(2*time.Minute))
+	b.mu.Lock()
+	got := b.bySender["a"]
+	b.mu.Unlock()
+	if got == nil || got.JudgeTokens != 3000 {
+		t.Errorf("the sender's new day = %+v, want 3000 tokens", got)
+	}
+}

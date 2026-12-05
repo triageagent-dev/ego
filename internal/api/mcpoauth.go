@@ -787,6 +787,12 @@ func (a *mcpAuthorizer) redeemCode(w http.ResponseWriter, form url.Values) {
 		g.ID = newRandomID("mcpg")
 		g.SignedIn = now.Unix()
 		g.Expires = now.Add(a.signInTTL).Unix()
+		// The browser sign-in that allowed the code is too old to stand for a GitHub check: a grant made now would be
+		// over at once.
+		if now.Unix() >= g.Checked+int64(mcpRecheckAfter/time.Second) {
+			invalid("your GitHub org and team membership must be checked again: sign in again")
+			return
+		}
 		if a.revoked.revoked(g.asToken()) || a.revoked.revoked(authToken{ID: c.sessionID, Username: g.Username, IssuedAt: g.SessionIssued}) {
 			invalid("access was revoked")
 			return

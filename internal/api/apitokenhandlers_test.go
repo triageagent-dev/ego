@@ -480,3 +480,37 @@ func TestMintedAPITokensAreListedAndFollowTheirMinter(t *testing.T) {
 		t.Errorf("GET = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The list says revoked when the token is: also when its label is revoked as a subject. A token that could not be
+// stored is not listed.
+func TestMintedAPITokenListMatchesWhatIsAccepted(t *testing.T) {
+	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "tokens.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := newRevocations(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &mcpBackend{sessionSecret: apiTokenTestSecret, revoked: revoked}
+	admin := withIdentity(withRoleInfo(context.Background(), tokenAdmin), identity{Username: "ann", Kind: identityGitHub})
+	minted, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "panels", Tenants: []string{"acme/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := parseToken(minted.Token, apiTokenTestSecret)
+	if err := revoked.RevokeSubject("panels", time.Unix(tok.IssuedAt, 0)); err != nil {
+		t.Fatal(err)
+	}
+	listed := revoked.listMinted()
+	if !revoked.revoked(tok) || len(listed) != 1 || !listed[0].Revoked {
+		t.Errorf("revoked by its label: accepted %v, listed %+v", !revoked.revoked(tok), listed)
+	}
+	archive.Close()
+	if _, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "unsaved", Tenants: []string{"acme/*"}}); err == nil {
+		t.Error("a token that could not be stored was handed out")
+	}
+	if n := len(revoked.listMinted()); n != 1 {
+		t.Errorf("%d tokens listed after a failed store, want 1", n)
+	}
+}
