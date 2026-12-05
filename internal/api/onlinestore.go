@@ -225,6 +225,28 @@ func (s *SQLiteStore) OnlineSpentSince(sinceMs int64) (online.Cost, error) {
 	return c, err
 }
 
+// OnlineSendersSince is when each sender last had a session scored since sinceMs.
+func (s *SQLiteStore) OnlineSendersSince(sinceMs int64) (map[string]time.Time, error) {
+	rows, err := s.db.Query(`SELECT tenant, MAX(at_ms) FROM online_evals WHERE at_ms >= ? GROUP BY tenant`, sinceMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var tenant string
+		var at int64
+		if err := rows.Scan(&tenant, &at); err != nil {
+			return nil, err
+		}
+		sender, when := online.SenderOf(tenant), time.UnixMilli(at)
+		if when.After(out[sender]) {
+			out[sender] = when
+		}
+	}
+	return out, rows.Err()
+}
+
 // OnlineSpentByTenantSince is OnlineSpentSince per tenant, for a view limited to some of them.
 func (s *SQLiteStore) OnlineSpentByTenantSince(sinceMs int64) (map[string]online.Cost, error) {
 	rows, err := s.db.Query(`SELECT tenant, COALESCE(SUM(judge_tokens), 0), COALESCE(SUM(jev_calls), 0)

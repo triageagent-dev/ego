@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -37,6 +38,16 @@ type apiTokenResult struct {
 	Role      Role     `json:"role"`
 	Tenants   []string `json:"tenants"`
 	ExpiresAt string   `json:"expiresAt"`
+	issuedAt  int64
+}
+
+// keepMinted puts a freshly minted token in the list, with the person who minted it. A token that cannot be listed is
+// not handed out: it was never shown, so it is as if it was not minted.
+func keepMinted(ctx context.Context, revoked *revocations, out apiTokenResult) error {
+	minter, _ := authenticatedUsername(ctx)
+	exp, _ := time.Parse(time.RFC3339, out.ExpiresAt)
+	return revoked.recordMint(mintedToken{ID: out.ID, Name: out.Name, Role: out.Role, Tenants: out.Tenants, Minter: minter,
+		IssuedAt: out.issuedAt, ExpiresAt: exp.Unix()})
 }
 
 // mintAPIToken is the one place an API token is minted without the command line, for POST /api/admin/api-tokens and
@@ -89,7 +100,7 @@ func mintAPIToken(secret string, req apiTokenRequest) (apiTokenResult, int, erro
 		return apiTokenResult{}, http.StatusInternalServerError, errors.New("the minted token did not verify")
 	}
 	return apiTokenResult{Token: token, ID: id, Name: name, Role: role, Tenants: tenants,
-		ExpiresAt: time.Unix(parsed.Expiry, 0).UTC().Format(time.RFC3339)}, http.StatusOK, nil
+		ExpiresAt: time.Unix(parsed.Expiry, 0).UTC().Format(time.RFC3339), issuedAt: parsed.IssuedAt}, http.StatusOK, nil
 }
 
 // apiTokenTenants checks the tenants of a token minted without the command line with the same rules as
@@ -131,11 +142,17 @@ func apiTokenTenants(in []string) ([]string, error) {
 
 // adminAPITokensHandler implements POST /api/admin/api-tokens: it mints a read API token (role viewer or member,
 // limited to named tenants) that authenticates on the REST API as a bearer value. The token is in the answer only:
-// it is neither stored nor logged, and the audit line names the token's id. Admin only.
-func adminAPITokensHandler(sessionSecret string) http.HandlerFunc {
+// it is neither stored nor logged; the list keeps its id, label, grants and minter, and the audit line names the id.
+// GET lists the unexpired tokens minted this way. Admin only.
+func adminAPITokensHandler(sessionSecret string, revoked *revocations) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !roleInfoOrOpen(r.Context()).IsAdmin {
 			writeRoleForbidden(w)
+			return
+		}
+		if r.Method == http.MethodGet {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]any{"data": revoked.listMinted(), "error": nil})
 			return
 		}
 		if r.Method != http.MethodPost {
@@ -150,6 +167,10 @@ func adminAPITokensHandler(sessionSecret string) http.HandlerFunc {
 		out, status, err := mintAPIToken(sessionSecret, req)
 		if err != nil {
 			writeEvaluateError(w, status, err.Error())
+			return
+		}
+		if err := keepMinted(r.Context(), revoked, out); err != nil {
+			writeEvaluateError(w, http.StatusInternalServerError, "failed to list the token, so it is not handed out: "+err.Error())
 			return
 		}
 		auditLog(r.Context(), "apitoken.mint", "name", out.Name, "role", string(out.Role),

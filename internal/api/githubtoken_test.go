@@ -318,3 +318,26 @@ func TestGitHubTokenValidator_RefusesALoginThatChangedHands(t *testing.T) {
 		t.Error("the account was refused after the pin was forgotten")
 	}
 }
+
+// A raw GitHub token has no issue time: once its person is revoked by subject, every such token of theirs is refused,
+// while the person is still an org member.
+func TestAuthenticate_GitHubTokenOfARevokedPersonIsRefused(t *testing.T) {
+	githubAPIStub(t, "octocat", true)
+	ghTokens := newGitHubTokenValidator(&GitHubOAuthConfig{Org: "triageagent-dev"})
+	revoked, err := newRevocations(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, mcpPath, nil)
+	req.Header.Set("Authorization", "Bearer ghp_validtoken0123456789abcdefghij")
+	if _, ok := authenticate(req, "session-secret", ghTokens, revoked); !ok {
+		t.Fatal("not accepted before the revocation")
+	}
+	if err := revoked.RevokeSubject("OctoCat", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ghTokens.forgetUser("octocat")
+	if id, ok := authenticate(req, "session-secret", ghTokens, revoked); ok {
+		t.Errorf("a revoked person's GitHub token was accepted as %+v", id)
+	}
+}

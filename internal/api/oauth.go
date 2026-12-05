@@ -35,7 +35,7 @@ type GitHubOAuthConfig struct {
 	// identity regardless: who changed who may do what is the record an operator must always have.
 	AuditLog bool
 	// NoGitHubTokens refuses a raw GitHub access token as a bearer on /mcp: such a token is accepted whichever application
-	// it was issued to, so a deployment whose MCP clients all hold API, delegate or sender tokens turns it off.
+	// it was issued to. The binary sets it unless --github-tokens asks for them.
 	NoGitHubTokens bool
 	// SessionTTL is how long a browser session lasts (0: DefaultSessionTTL). A member removed from the org, or from a
 	// team, keeps their access until the session ends, so a shorter one closes that gap sooner.

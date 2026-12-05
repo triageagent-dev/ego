@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +55,7 @@ func newSignInServer(t *testing.T, bindings ...RoleBinding) *signInServer {
 	t.Cleanup(s.srv.Close)
 	s.cfg = &GitHubOAuthConfig{ClientID: "gh", ClientSecret: "ghs", Org: "acme", SessionSecret: signInSecret, PublicURL: s.srv.URL,
 		MCPRedirectURIs: []string{hostedRedirect}}
-	if s.az, err = newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, archive); err != nil {
+	if s.az, err = newMCPAuthorizer(s.cfg, s.roles, s.revoked, archive); err != nil {
 		t.Fatal(err)
 	}
 	s.az.now = func() time.Time { return s.now }
@@ -135,16 +137,50 @@ func authQuery(client, redirect, scope string) url.Values {
 	return q
 }
 
-// authorize is the browser arriving at /authorize with the session cookie.
+// authorize is the browser arriving at /authorize with the session cookie: the consent page.
 func (s *signInServer) authorize(cookie, client, redirect, scope string) reply {
 	s.t.Helper()
 	return s.do("GET", "/authorize?"+authQuery(client, redirect, scope).Encode(), "", map[string]string{"Cookie": cookie})
 }
 
+var hiddenField = regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`)
+
+// consentForm is what the consent page would post.
+func consentForm(t *testing.T, page reply) url.Values {
+	t.Helper()
+	if page.status != http.StatusOK {
+		t.Fatalf("consent page = %d %s", page.status, page.body)
+	}
+	form := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(page.body, -1) {
+		form.Set(m[1], html.UnescapeString(m[2]))
+	}
+	return form
+}
+
+// decide posts the person's answer on the consent page, from this server's own page.
+func (s *signInServer) decide(cookie string, form url.Values, decision string) reply {
+	s.t.Helper()
+	form.Set("decision", decision)
+	return s.do("POST", "/authorize", form.Encode(), map[string]string{"Cookie": cookie, "Origin": s.srv.URL,
+		"Content-Type": "application/x-www-form-urlencoded"})
+}
+
+// approve is the person allowing the app on the consent page.
+func (s *signInServer) approve(cookie, client, redirect, scope string) reply {
+	s.t.Helper()
+	return s.decide(cookie, consentForm(s.t, s.authorize(cookie, client, redirect, scope)), "allow")
+}
+
 // codeFor signs user in as far as the code.
 func (s *signInServer) codeFor(cookie, client string) string {
 	s.t.Helper()
-	r := s.authorize(cookie, client, testRedirect, "")
+	return s.codeWithScope(cookie, client, "")
+}
+
+func (s *signInServer) codeWithScope(cookie, client, scope string) string {
+	s.t.Helper()
+	r := s.approve(cookie, client, testRedirect, scope)
 	loc, err := url.Parse(r.header.Get("Location"))
 	if err != nil || r.status != http.StatusFound || loc.Query().Get("code") == "" || loc.Query().Get("state") != "st-1" {
 		s.t.Fatalf("authorize = %d %q %s", r.status, r.header.Get("Location"), r.body)
@@ -162,8 +198,13 @@ type signIn struct{ client, access, refresh, scope string }
 // signInAs runs the whole flow for user.
 func (s *signInServer) signInAs(user string) signIn {
 	s.t.Helper()
+	return s.signInWithScope(user, "")
+}
+
+func (s *signInServer) signInWithScope(user, scope string) signIn {
+	s.t.Helper()
 	client := s.registerClient(testRedirect)
-	code := s.codeFor(s.session(user), client)
+	code := s.codeWithScope(s.session(user), client, scope)
 	t := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier},
 		"client_id": {client}, "redirect_uri": {testRedirect}, "resource": {s.srv.URL + "/mcp"}})
 	if t.status != 200 || t.header.Get("Cache-Control") != "no-store" {
@@ -264,7 +305,7 @@ func TestMCPSignInEndToEnd(t *testing.T) {
 func TestMCPSignInSurvivesARestartAndKeepsNoToken(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	in := s.signInAs("bob")
-	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
+	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, s.archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +420,7 @@ func TestMCPSignInRedirects(t *testing.T) {
 	// Without settings no hosted app may sign in: the code lists none.
 	cfg := *s.cfg
 	cfg.MCPRedirectURIs = nil
-	bare, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, nil)
+	bare, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +430,7 @@ func TestMCPSignInRedirects(t *testing.T) {
 	// A registered client is sent only where it registered; on loopback the port may change.
 	client := s.registerClient(testRedirect)
 	cookie := s.session("ann")
-	if r := s.authorize(cookie, client, "http://localhost:40000/callback", ""); r.status != 302 {
+	if r := s.approve(cookie, client, "http://localhost:40000/callback", ""); r.status != 302 {
 		t.Errorf("another port = %d %s", r.status, r.body)
 	}
 	for _, other := range []string{"http://localhost:33123/other", "cursor://x/callback", "https://evil.example/cb"} {
@@ -425,7 +466,6 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 		if r := s.token(f); r.status != 400 {
 			t.Errorf("%s = %d %s", name, r.status, r.body)
 		}
-		s.az.rates = map[string]*mcpRate{}
 	}
 	// A client may leave client_id out of the exchange, as Triage lets it.
 	c, client := code()
@@ -448,14 +488,37 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 	}
 }
 
-func TestMCPSignInRateLimit(t *testing.T) {
-	s := newSignInServer(t)
-	last := 0
-	for i := 0; i <= mcpRateBurst; i++ {
-		last = s.do("POST", "/register", `{}`, nil).status
+// One person, or one caller behind the gateway everybody shares, cannot hold up the others' sign-in: codes are
+// bounded per person, and a flood of registrations only pushes old clients out, which are still let in.
+func TestMCPSignInCannotBeHeldUpByOneCaller(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "vic", Role: RoleViewer})
+	client := s.registerClient(testRedirect)
+	vic := s.session("vic")
+	taken := 0
+	for i := 0; i < maxMCPCodesPerUser+5; i++ {
+		if r := s.approve(vic, client, testRedirect, ""); r.status == 302 {
+			taken++
+		} else if r.status != 429 {
+			t.Fatalf("code %d = %d %s", i, r.status, r.body)
+		}
 	}
-	if last != 429 {
-		t.Errorf("after %d calls = %d", mcpRateBurst+1, last)
+	if taken != maxMCPCodesPerUser {
+		t.Errorf("one person took %d codes, want %d", taken, maxMCPCodesPerUser)
+	}
+	if code := s.codeFor(s.session("ann"), client); code == "" {
+		t.Error("another person could not sign in")
+	}
+	for i := 0; i < maxMCPClients+50; i++ {
+		if r := s.do("POST", "/register", `{"client_name":"flood","redirect_uris":["http://localhost:1/cb"]}`, nil); r.status != 201 {
+			t.Fatalf("registration %d = %d", i, r.status)
+		}
+	}
+	if len(s.az.clients) > maxMCPClients {
+		t.Errorf("%d clients kept", len(s.az.clients))
+	}
+	// The first client was pushed out by the flood and still signs in.
+	if code := s.codeFor(s.session("ann"), client); code == "" {
+		t.Error("a pushed-out client could not sign in")
 	}
 }
 
@@ -466,12 +529,12 @@ func TestMCPSignInOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, c := range map[string]*GitHubOAuthConfig{"turned off": cfg, "no GitHub sign-in": nil} {
-		if az, err := newMCPAuthorizer(c, roles, nil, nil, nil); az != nil || err != nil {
+		if az, err := newMCPAuthorizer(c, roles, nil, nil); az != nil || err != nil {
 			t.Errorf("%s = %v, %v", name, az, err)
 		}
 	}
 	bad := &GitHubOAuthConfig{SessionSecret: signInSecret, PublicURL: "https://ego.example", MCPRedirectURIs: []string{"http://example.com/cb"}}
-	if _, err := newMCPAuthorizer(bad, roles, nil, nil, nil); err == nil {
+	if _, err := newMCPAuthorizer(bad, roles, nil, nil); err == nil {
 		t.Error("a callback that is not https was accepted")
 	}
 }
@@ -563,7 +626,7 @@ func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
 	s.roles.setTeams("eve", []string{"acme/admins"})
 	cookie := sessionCookieName + "=" + mintSessionCookie("eve", signInSecret)
 	client := s.registerClient(testRedirect)
-	code := s.codeFor(cookie, client)
+	code := s.codeWithScope(cookie, client, "ego:mcp.read ego:mcp.write ego:mcp.admin")
 	m := s.token(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {testVerifier}, "client_id": {client}}).json(t)
 	access := m["access_token"].(string)
 	if !s.adminTool(access) {
@@ -574,7 +637,7 @@ func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
 	if s.adminTool(access) {
 		t.Error("the old team membership came back")
 	}
-	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
+	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, s.archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +654,7 @@ func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 	reload := func(change func(*GitHubOAuthConfig)) *mcpAuthorizer {
 		cfg := *s.cfg
 		change(&cfg)
-		az, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, s.archive)
+		az, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, s.archive)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +687,7 @@ func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	in := s.signInAs("bob")
-	for i := 0; i < 3*mcpRateBurst; i++ {
+	for i := 0; i < 90; i++ {
 		s.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"egor_junk"}})
 		s.do("GET", "/authorize?junk=1", "", nil)
 		s.do("POST", "/register", `{}`, nil)
@@ -632,21 +695,21 @@ func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
 	if r := s.refresh(in); r.status != 200 {
 		t.Errorf("a real refresh after the flood = %d %s", r.status, r.body)
 	}
-	if r := s.authorize(s.session("bob"), "mcpc-known", testRedirect, ""); r.status != 302 {
+	if r := s.approve(s.session("bob"), "mcpc-known", testRedirect, ""); r.status != 302 {
 		t.Errorf("a real authorization after the flood = %d", r.status)
 	}
 }
 
-// As with the Triage core: the app acts with the person's own role, admin included, and a browser that is not signed
-// in is sent to sign in with no return address kept.
+// The app acts with the person's own role, capped by the scope it asked for: admin tools only with ego:mcp.admin. A
+// browser that is not signed in is sent to sign in with no return address kept.
 func TestMCPSignInActsAsThePerson(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember},
 		RoleBinding{SubjectType: "user", Subject: "vic", Role: RoleViewer})
-	admin := s.signInAs("ann") // the bootstrap admin
-	if admin.scope != "ego:mcp.read ego:mcp.write" || !s.adminTool(admin.access) {
+	admin := s.signInWithScope("ann", "ego:mcp.read ego:mcp.write ego:mcp.admin") // the bootstrap admin
+	if admin.scope != "ego:mcp.read ego:mcp.write ego:mcp.admin" || !s.adminTool(admin.access) {
 		t.Errorf("an admin's app = %q", admin.scope)
 	}
-	if member := s.signInAs("bob"); member.scope != "ego:mcp.read ego:mcp.write" || s.adminTool(member.access) {
+	if member := s.signInWithScope("bob", "ego:mcp.read ego:mcp.write ego:mcp.admin"); member.scope != "ego:mcp.read ego:mcp.write" || s.adminTool(member.access) {
 		t.Errorf("a member's app = %q", member.scope)
 	}
 	if viewer := s.signInAs("vic"); viewer.scope != "ego:mcp.read" || s.adminTool(viewer.access) {
@@ -660,7 +723,127 @@ func TestMCPSignInActsAsThePerson(t *testing.T) {
 	if r.status != 302 || r.header.Get("Location") != "/auth/login" || r.header.Get("Set-Cookie") != "" {
 		t.Errorf("signed out = %d %q %q", r.status, r.header.Get("Location"), r.header.Get("Set-Cookie"))
 	}
-	if r := s.do("POST", "/authorize", "", map[string]string{"Cookie": s.session("bob"), "Origin": s.srv.URL}); r.status != 405 {
-		t.Errorf("POST /authorize = %d", r.status)
+	if r := s.do("PUT", "/authorize", "", map[string]string{"Cookie": s.session("bob"), "Origin": s.srv.URL}); r.status != 405 {
+		t.Errorf("PUT /authorize = %d", r.status)
+	}
+}
+
+// Nothing but the person's click on Allow, on this server's page in their own session, issues a code: the page alone
+// does not, a form made elsewhere does not, and Deny sends the app access_denied.
+func TestMCPSignInNeedsThePersonsConsent(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	client := s.registerClient(testRedirect)
+	cookie := s.session("bob")
+	page := s.authorize(cookie, client, testRedirect, "")
+	if page.status != 200 || page.header.Get("Location") != "" || !strings.Contains(page.body, "Test App") ||
+		!strings.Contains(page.body, "http://localhost:33123") || !strings.Contains(page.header.Get("Content-Security-Policy"), "form-action 'self' http://localhost:33123") {
+		t.Fatalf("consent page = %d %q %s", page.status, page.header.Get("Content-Security-Policy"), page.body)
+	}
+	form := consentForm(t, page)
+	// The same form under another person's session, or with a field changed, is refused.
+	if r := s.decide(s.session("ann"), form, "allow"); r.status != 403 || r.header.Get("Location") != "" {
+		t.Errorf("another session = %d %q", r.status, r.header.Get("Location"))
+	}
+	for _, field := range []string{"redirect_uri", "scope", "code_challenge", "consent"} {
+		changed := url.Values{}
+		for k, v := range form {
+			changed[k] = v
+		}
+		switch field {
+		case "redirect_uri":
+			changed.Set(field, "http://localhost:40000/callback")
+		case "code_challenge":
+			changed.Set(field, challengeOf("another-verifier-another-verifier-another-1"))
+		default:
+			changed.Set(field, field+"-changed")
+		}
+		if r := s.decide(cookie, changed, "allow"); r.status/100 != 4 || r.header.Get("Location") != "" {
+			t.Errorf("%s changed = %d %q", field, r.status, r.header.Get("Location"))
+		}
+	}
+	// A page of another site cannot post it with the person's cookie.
+	form.Set("decision", "allow")
+	if r := s.do("POST", "/authorize", form.Encode(), map[string]string{"Cookie": cookie, "Origin": "https://evil.example",
+		"Content-Type": "application/x-www-form-urlencoded"}); r.status != 403 {
+		t.Errorf("from another site = %d", r.status)
+	}
+	r := s.decide(cookie, consentForm(t, s.authorize(cookie, client, testRedirect, "")), "deny")
+	loc, _ := url.Parse(r.header.Get("Location"))
+	if r.status != 302 || loc == nil || loc.Query().Get("error") != "access_denied" || loc.Query().Get("code") != "" {
+		t.Errorf("deny = %d %q", r.status, r.header.Get("Location"))
+	}
+	// An app that did not register here is named as such.
+	if p := s.authorize(cookie, "mcpc-unknown", testRedirect, ""); p.status != 200 || !strings.Contains(p.body, "did not register here") {
+		t.Errorf("an unregistered app = %d %s", p.status, p.body)
+	}
+}
+
+// What an app may do is the scope it asked for, never more than the person's role.
+func TestMCPSignInScopeIsEnforced(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	admin := s.signInAs("ann")
+	if admin.scope != "ego:mcp.read ego:mcp.write" || s.adminTool(admin.access) {
+		t.Errorf("an admin's app that did not ask for admin = %q, admin tools %v", admin.scope, s.adminTool(admin.access))
+	}
+	reader := s.signInWithScope("ann", "ego:mcp.read")
+	if reader.scope != "ego:mcp.read" || s.adminTool(reader.access) {
+		t.Errorf("a read-only app = %q", reader.scope)
+	}
+	id, _ := s.az.identify(reader.access)
+	if info := roleForIdentity(nil, s.roles, "acme", nil, id); info.Role != RoleViewer || info.IsAdmin {
+		t.Errorf("a read-only app of an admin acts as %+v", info)
+	}
+	if got := grantedScope("ego:mcp.write ego:mcp.admin bogus", RoleInfo{Role: RoleViewer}); got != "ego:mcp.read" {
+		t.Errorf("a viewer asking for everything = %q", got)
+	}
+	if got := grantedScope("ego:mcp.admin", RoleInfo{Role: RoleAdmin}); got != "ego:mcp.read" {
+		t.Errorf("an admin limited to some tenants asking for admin = %q", got)
+	}
+}
+
+// A sign-in refreshes only while GitHub was asked about the person recently: past mcpRecheckAfter they sign in again
+// in the browser, which asks GitHub again, and somebody GitHub no longer lists is out.
+func TestMCPSignInRechecksMembership(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	in := s.signInAs("bob")
+	cur := in
+	step := func() reply {
+		s.now = s.now.Add(50 * time.Minute)
+		r := s.refresh(cur)
+		if r.status == 200 {
+			m := r.json(t)
+			cur = signIn{client: cur.client, access: m["access_token"].(string), refresh: m["refresh_token"].(string)}
+		}
+		return r
+	}
+	for s.now.Before(time.Now().Add(mcpRecheckAfter - time.Hour)) {
+		if r := step(); r.status != 200 {
+			t.Fatalf("refresh within the window = %d %s", r.status, r.body)
+		}
+	}
+	// No access token outlives the check.
+	g, _ := s.az.identify(cur.access)
+	if g.Expiry > time.Now().Add(mcpRecheckAfter).Unix()+1 {
+		t.Errorf("an access token lives past the check: %d", g.Expiry-time.Now().Unix())
+	}
+	last := step()
+	for i := 0; i < 3 && last.status == 200; i++ {
+		last = step()
+	}
+	if last.status != 400 || !strings.Contains(last.body, "checked again") {
+		t.Errorf("refresh past the window = %d %s", last.status, last.body)
+	}
+	if r := s.mcp(cur.access, "tools/list", ""); r.status != 401 {
+		t.Errorf("the access token past the window = %d", r.status)
+	}
+
+	// A browser sign-in, which asks GitHub, renews the window of the person's sign-ins.
+	s2 := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
+	again := s2.signInAs("bob")
+	s2.now = s2.now.Add(mcpRecheckAfter - time.Minute)
+	s2.roles.setTeams("bob", nil)
+	s2.now = s2.now.Add(2 * time.Hour)
+	if r := s2.refresh(again); r.status != 200 {
+		t.Errorf("refresh after a new browser sign-in = %d %s", r.status, r.body)
 	}
 }

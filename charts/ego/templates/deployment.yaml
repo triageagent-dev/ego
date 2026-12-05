@@ -74,8 +74,8 @@ spec:
             {{- if .Values.auth.auditLog }}
             - --audit-log
             {{- end }}
-            {{- if not .Values.auth.githubTokens }}
-            - --no-github-tokens
+            {{- if .Values.auth.githubTokens }}
+            - --github-tokens
             {{- end }}
             {{- with .Values.auth.sessionTTL }}
             - --session-ttl={{ . }}

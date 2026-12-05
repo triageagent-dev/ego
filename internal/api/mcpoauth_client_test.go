@@ -55,7 +55,9 @@ func TestMCPSignInWithAClientLibrary(t *testing.T) {
 	if err != nil || u.Path != "/authorize" {
 		t.Fatalf("authorization URL = %q, %v", authorize, err)
 	}
-	page := s.do("GET", "/authorize?"+u.RawQuery, "", map[string]string{"Cookie": s.session("bob")})
+	cookie := s.session("bob")
+	consent := s.do("GET", "/authorize?"+u.RawQuery, "", map[string]string{"Cookie": cookie})
+	page := s.decide(cookie, consentForm(t, consent), "allow")
 	back, err := url.Parse(page.header.Get("Location"))
 	if err != nil || page.status != 302 {
 		t.Fatalf("authorize = %d %s (asked %s)", page.status, page.body, u.RawQuery)

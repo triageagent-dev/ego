@@ -161,7 +161,22 @@ func (e *OnlineEngine) Start(stop <-chan struct{}) {
 		logx.Warnf("online: restoring today's spend: %v", err)
 	} else {
 		spent.JudgeTokens += e.restoreFindingsSpend(now)
-		e.budget.Restore(spent, now)
+		bySender := map[string]online.Cost{}
+		if byTenant, err := e.store.OnlineSpentByTenantSince(day.UnixMilli()); err != nil {
+			logx.Warnf("online: restoring today's spend per sender: %v", err)
+		} else {
+			for tenant, c := range byTenant {
+				s := bySender[online.SenderOf(tenant)]
+				s.JudgeTokens += c.JudgeTokens
+				s.JevCalls += c.JevCalls
+				bySender[online.SenderOf(tenant)] = s
+			}
+		}
+		seen, err := e.store.OnlineSendersSince(now.Add(-7 * 24 * time.Hour).UnixMilli())
+		if err != nil {
+			logx.Warnf("online: restoring the senders of the last week: %v", err)
+		}
+		e.budget.Restore(spent, bySender, seen, now)
 	}
 	if open, err := e.store.OnlineAlerts("open", 1000); err != nil {
 		logx.Warnf("online: loading open alerts: %v", err)
@@ -286,7 +301,8 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 		e.count(d.Skip)
 		return
 	}
-	reserved, ok := e.budget.Reserve(p, now)
+	sender := online.SenderOf(f.Tenant)
+	reserved, ok := e.budget.Reserve(p, sender, false, now)
 	if !ok {
 		e.count(online.SkipBudget)
 		return
@@ -332,7 +348,7 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	}
 
 	actual := online.Cost{JudgeTokens: e.judgeTokens.Load(), JevCalls: jevCalls.Load()}
-	e.budget.Settle(p, reserved, &actual, now)
+	e.budget.Settle(p, sender, false, reserved, &actual, now)
 
 	e.sessions.purgeGate.RLock()
 	defer e.sessions.purgeGate.RUnlock()

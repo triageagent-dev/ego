@@ -130,7 +130,10 @@ type revocations struct {
 	mu       sync.Mutex
 	ids      map[string]int64 // token id -> its expiry; after that the entry is useless.
 	subjects map[string]int64 // subject -> tokens issued at or before this unix second are revoked.
-	archive  *SQLiteStore
+	// minted is the API tokens admins minted over REST or MCP (apitokenstore.go): a revocation of a minter reaches
+	// the tokens they minted before it.
+	minted  map[string]mintedToken
+	archive *SQLiteStore
 	// onChange runs after a revocation, so streams opened with the revoked credential can end.
 	onChange func()
 }
@@ -152,9 +155,18 @@ func (r *revocations) changed() {
 }
 
 func newRevocations(archive *SQLiteStore) (*revocations, error) {
-	r := &revocations{ids: map[string]int64{}, subjects: map[string]int64{}, archive: archive}
+	r := &revocations{ids: map[string]int64{}, subjects: map[string]int64{}, minted: map[string]mintedToken{}, archive: archive}
 	if archive == nil {
 		return r, nil
+	}
+	minted, err := archive.listMintedTokens()
+	if err != nil {
+		return nil, fmt.Errorf("loading minted API tokens: %w", err)
+	}
+	for _, m := range minted {
+		if m.ExpiresAt > time.Now().Unix() {
+			r.minted[m.ID] = m
+		}
 	}
 	rows, err := archive.listRevocations()
 	if err != nil {
@@ -180,11 +192,23 @@ func (r *revocations) revoked(t authToken) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.revokedLocked(t)
+}
+
+func (r *revocations) revokedLocked(t authToken) bool {
 	if _, ok := r.ids[t.ID]; ok {
 		return true
 	}
-	cutoff, ok := r.subjects[strings.ToLower(t.Username)]
-	return ok && t.IssuedAt <= cutoff
+	if cutoff, ok := r.subjects[strings.ToLower(t.Username)]; ok && t.IssuedAt <= cutoff {
+		return true
+	}
+	// A token minted by a person is cut off with them: by a revocation of the person after it was minted.
+	if m, ok := r.minted[t.ID]; ok && t.ID != "" {
+		if cutoff, ok := r.subjects[m.Minter]; ok && m.IssuedAt <= cutoff {
+			return true
+		}
+	}
+	return false
 }
 
 // RevokeToken stops one token from being accepted until it would have expired anyway.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -163,23 +164,23 @@ func TestBudget_ReserveSettleAndDayRoll(t *testing.T) {
 	p := Profile{Kind: "rca", Evaluators: []Evaluator{{Name: "hallucinations_v1"}, {Name: "jev_grounded"}}}
 	now := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 
-	r1, ok := b.Reserve(p, now)
+	r1, ok := b.Reserve(p, "", false, now)
 	if !ok || r1.JudgeTokens != firstJudgeTokens || r1.JevCalls != firstJevCalls {
 		t.Fatalf("first reserve = %+v %v", r1, ok)
 	}
-	if _, ok := b.Reserve(p, now); ok {
+	if _, ok := b.Reserve(p, "", false, now); ok {
 		t.Error("jev cap 5 cannot take a second estimate of 3 while the first is reserved")
 	}
-	b.Settle(p, r1, &Cost{JudgeTokens: 2000, JevCalls: 1}, now)
+	b.Settle(p, "", false, r1, &Cost{JudgeTokens: 2000, JevCalls: 1}, now)
 	if st := b.Status(now); st.Spent.JudgeTokens != 2000 || st.Reserved.JudgeTokens != 0 {
 		t.Errorf("after settle: %+v", st)
 	}
 	// The estimate is now the actual cost, so more sessions fit.
-	r2, ok := b.Reserve(p, now)
+	r2, ok := b.Reserve(p, "", false, now)
 	if !ok || r2.JevCalls != 1 {
 		t.Errorf("second reserve = %+v %v", r2, ok)
 	}
-	b.Settle(p, r2, nil, now)
+	b.Settle(p, "", false, r2, nil, now)
 	// A new UTC day resets spend.
 	if st := b.Status(now.Add(13 * time.Hour)); st.Spent.JudgeTokens != 0 {
 		t.Errorf("spend after midnight = %+v", st.Spent)
@@ -499,5 +500,79 @@ func TestSampler_DecideAtUsesTheJobsRate(t *testing.T) {
 	s.SetConfig(Sampling{PerKindPerHour: 5, BoostPerKindPerHour: 1, AfterChangeSessions: 1, DedupWindow: Duration(time.Hour)})
 	if d := s.DecideAt(feat("chat", "c", "v1", 0, 100), 0, now.Add(2*time.Hour)); !d.Sample {
 		t.Errorf("after the hour: %+v", d)
+	}
+}
+
+// One sender cannot use the whole day's budget once another sends: each gets half by default, and a fixed share
+// holds whatever the count. Alone, a sender gets all of it.
+func TestBudgetSenderShare(t *testing.T) {
+	p := Profile{Kind: "chat", Evaluators: []Evaluator{{Name: "hallucinations_v1"}}}
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	spend := func(b *BudgetMeter, sender string) int {
+		n := 0
+		for i := 0; i < 100; i++ {
+			r, ok := b.Reserve(p, sender, false, now)
+			if !ok {
+				break
+			}
+			b.Settle(p, sender, false, r, &Cost{JudgeTokens: 1000}, now)
+			n++
+		}
+		return n
+	}
+	alone := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
+	if n := spend(alone, "a"); n != 10 {
+		t.Errorf("a sender alone scored %d of 10", n)
+	}
+	shared := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
+	shared.Restore(Cost{}, nil, map[string]time.Time{"b": now.Add(-48 * time.Hour)}, now) // b sent this week
+	if n := spend(shared, "a"); n != 5 {
+		t.Errorf("with another sender, a scored %d, want 5", n)
+	}
+	if n := spend(shared, "b"); n != 5 {
+		t.Errorf("b scored %d after a, want 5", n)
+	}
+	// The server's own scoring is held to the cap only: it is spent now.
+	if _, ok := shared.Reserve(p, "", true, now); ok {
+		t.Error("a system reservation passed a spent cap")
+	}
+	fixed := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000, SenderShare: 0.4})
+	if n := spend(fixed, "a"); n != 4 {
+		t.Errorf("share 0.4: a scored %d, want 4", n)
+	}
+	// After a restart, today's spend of a sender still counts against its share.
+	restarted := NewBudgetMeter(Budget{JudgeTokensPerDay: 10_000})
+	restarted.Restore(Cost{JudgeTokens: 5000}, map[string]Cost{"a": {JudgeTokens: 5000}}, map[string]time.Time{"a": now, "b": now}, now)
+	if _, ok := restarted.Reserve(p, "a", false, now); ok {
+		t.Error("a spent its share before the restart and got more after it")
+	}
+	if _, ok := restarted.Reserve(p, "b", false, now); !ok {
+		t.Error("b was refused with its share unused")
+	}
+	// The next day starts every sender at nothing.
+	if _, ok := restarted.Reserve(p, "a", false, now.Add(24*time.Hour)); !ok {
+		t.Error("a's share did not renew the next day")
+	}
+}
+
+// A sender cannot grow the sampler without bound by inventing tenant labels or kinds, and idle pairs are forgotten.
+func TestSamplerBoundsPairsPerSender(t *testing.T) {
+	s := NewSampler(Sampling{PerKindPerHour: 10})
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < maxPairsPerSender; i++ {
+		f := Features{Tenant: "evil/t" + strconv.Itoa(i), Kind: "chat", Fingerprint: strconv.Itoa(i)}
+		if d := s.DecideCapped(f, 0, 0, now); d.Skip == SkipPairs {
+			t.Fatalf("pair %d refused", i)
+		}
+	}
+	if d := s.DecideCapped(Features{Tenant: "evil/one-more", Kind: "chat", Fingerprint: "x"}, 0, 0, now); d.Skip != SkipPairs {
+		t.Errorf("past the bound = %+v", d)
+	}
+	if d := s.DecideCapped(Features{Tenant: "good/a", Kind: "chat", Fingerprint: "y"}, 0, 0, now); d.Skip == SkipPairs {
+		t.Error("another sender was refused for the first one's pairs")
+	}
+	later := now.Add(streamMemory + time.Hour)
+	if d := s.DecideCapped(Features{Tenant: "evil/after", Kind: "chat", Fingerprint: "z"}, 0, 0, later); d.Skip == SkipPairs {
+		t.Error("idle pairs were not forgotten")
 	}
 }
