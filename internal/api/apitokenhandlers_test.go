@@ -385,6 +385,11 @@ func TestRevokeAPIToken_CutsOffAMintedToken(t *testing.T) {
 	if _, err := b.RevokeAPIToken(admin, minted.Token); err == nil {
 		t.Error("the token itself was taken as an id")
 	}
+	for _, typo := range []string{"tok-", "tok-abc", minted.ID + "x", minted.ID[:len(minted.ID)-1], minted.ID[:10] + "!" + minted.ID[11:]} {
+		if _, err := b.RevokeAPIToken(admin, typo); err == nil {
+			t.Errorf("a mistyped id %q was answered as revoked", typo)
+		}
+	}
 	if out, err := b.RevokeAPIToken(admin, minted.ID); err != nil || !out["revoked"] {
 		t.Fatalf("revoke = %v, %v", out, err)
 	}

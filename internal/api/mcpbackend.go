@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -371,6 +372,10 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 // (365 days), after which the token has expired anyway.
 const apiTokenRevocationKeep = 366 * 24 * time.Hour
 
+// apiTokenID is the shape of the id newRandomID("tok") makes. ego keeps no list of minted API tokens, so the shape is
+// all it can check: a mistyped id is refused rather than answered as revoked.
+var apiTokenID = regexp.MustCompile(`^tok-[A-Za-z0-9_-]{22}$`)
+
 func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error) {
 	if !roleInfoOrOpen(ctx).IsAdmin {
 		return nil, errors.New("admin role required")
@@ -379,8 +384,8 @@ func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[st
 		return nil, errors.New("token revocation requires --session-secret to be enabled")
 	}
 	tokenID = strings.TrimSpace(tokenID)
-	if !strings.HasPrefix(tokenID, "tok-") {
-		return nil, errors.New("an API token id starts with tok- (the id mint_api_token answered with, never the token)")
+	if !apiTokenID.MatchString(tokenID) {
+		return nil, errors.New("not an API token id: an id is tok- and 22 letters, digits, - or _ (the id mint_api_token answered with, never the token)")
 	}
 	if err := b.revoked.RevokeToken(tokenID, time.Now().Add(apiTokenRevocationKeep).Unix()); err != nil {
 		return nil, fmt.Errorf("failed to record the revocation: %w", err)

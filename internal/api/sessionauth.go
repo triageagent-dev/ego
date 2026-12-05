@@ -34,6 +34,8 @@ type identity struct {
 	// identityMCPOAuth only: the person's GitHub teams as of their sign-in.
 	Teams      []string
 	TeamsKnown bool
+	// identityMCPOAuth only: the scope the app's sign-in was granted, which caps the person's role.
+	Scope string
 }
 
 const identityGitHub = "github"

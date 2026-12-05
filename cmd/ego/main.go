@@ -480,7 +480,7 @@ func serveCmd(args []string) error {
 	noMCPSignIn := fs.Bool("no-mcp-signin", envBool("NO_MCP_SIGNIN"),
 		"do not let MCP clients sign a person in to /mcp with GitHub (OAuth with PKCE); they then need a token. Sign-in is offered whenever GitHub sign-in is configured; falls back to EGO_NO_MCP_SIGNIN=true")
 	mcpSignInTTL := fs.Duration("mcp-signin-ttl", envDurationOrDefault("MCP_SIGNIN_TTL", api.DefaultMCPSignInTTL),
-		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); org membership and teams are those read when they signed in; falls back to EGO_MCP_SIGNIN_TTL")
+		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); it renews only for 24h after the person's last browser sign-in, which reads their org membership and teams again; falls back to EGO_MCP_SIGNIN_TTL")
 	mcpRedirectURIs := fs.String("mcp-redirect-uris", env("MCP_REDIRECT_URIS"),
 		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: none). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
 	auditLog := fs.Bool("audit-log", envBool("AUDIT_LOG"),

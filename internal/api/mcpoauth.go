@@ -6,15 +6,20 @@
 //
 //   - A client is public: PKCE, no secret. It may be sent back to the loopback interface, to a native app's own URI
 //     scheme with a host, or to an https URL the operator listed (--mcp-redirect-uris; none by default).
-//   - /authorize takes the browser's ego session and answers with a code; a browser that is not signed in is sent to
-//     sign in, and starts the connection again afterwards.
+//   - /authorize takes the browser's ego session and shows the person what the app asks for: which app, where the
+//     code goes, and what it may do. Only their own click on Allow, a POST of this server's page bound to their
+//     session, answers with a code. A browser that is not signed in is sent to sign in, and starts the connection
+//     again afterwards.
+//   - The scope an app asks for is what it gets, capped by the person's role: write only with ego:mcp.write, the admin
+//     tools only with ego:mcp.admin. An app that names no scope reads and writes, never administers.
 //   - A token names the person, not what they may do: every request resolves their role bindings again.
 //   - Tokens are random and ego keeps their hashes, keyed with the session secret, so a new secret ends every
 //     sign-in. An access token lives an hour. A refresh token is replaced at every use and says, under the secret,
 //     which sign-in and which turn it is; an earlier turn presented again ends the sign-in, as a copy of it exists.
-//     A sign-in ends after SignInTTL at the latest. Org membership and teams are what they were at the last sign-in:
-//     until then an admin cuts a person off with a revocation (POST /api/admin/revocations, by subject), or by
-//     removing their role binding.
+//     A sign-in ends after SignInTTL at the latest. Org membership and teams are asked of GitHub at the browser
+//     sign-in only, so a sign-in stops refreshing mcpRecheckAfter after GitHub was last asked: the person signs in
+//     again, and somebody who left the org or a team loses what it gave them within that time. Sooner, an admin cuts
+//     a person off with a revocation (POST /api/admin/revocations, by subject), or by removing their role binding.
 package api
 
 import (
@@ -27,6 +32,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -42,10 +48,12 @@ import (
 // identityMCPOAuth is a person signed in to /mcp through an MCP client.
 const identityMCPOAuth = "mcp-oauth"
 
-// The scopes. Write is what lets a client register corrections and label; without it the client reads.
+// The scopes. Write is what lets a client register corrections and label; without it the client reads. Admin is what
+// lets it use the admin tools (role bindings, tokens, purge), and only when the person is an admin of everything.
 const (
 	scopeMCPRead  = "ego:mcp.read"
 	scopeMCPWrite = "ego:mcp.write"
+	scopeMCPAdmin = "ego:mcp.admin"
 )
 
 const (
@@ -59,6 +67,10 @@ const (
 	DefaultMCPSignInTTL = 30 * 24 * time.Hour
 	MinMCPSignInTTL     = time.Hour
 	MaxMCPSignInTTL     = 30 * 24 * time.Hour
+
+	// mcpRecheckAfter is how long after GitHub was last asked about a person's org and teams their MCP sign-in still
+	// refreshes. Past it the app signs them in again through the browser, which asks GitHub again.
+	mcpRecheckAfter = 24 * time.Hour
 
 	// Bounds on what unauthenticated callers can make this server keep.
 	maxMCPClients       = 1000
@@ -95,7 +107,9 @@ type mcpGrant struct {
 	// moment ends it, however late the code was traded.
 	SessionIssued int64 `json:"sessionIssued"`
 	SignedIn      int64 `json:"signedIn"`
-	Expires       int64 `json:"expires"`
+	// Checked is when GitHub was last asked about the person's org membership and teams (their browser sign-in).
+	Checked int64 `json:"checked"`
+	Expires int64 `json:"expires"`
 	// RedirectURI and Org are what the sign-in was allowed under: it ends when the server no longer allows them.
 	RedirectURI string `json:"redirectUri"`
 	Org         string `json:"org"`
@@ -186,6 +200,10 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 		for _, g := range rows {
 			// A shorter --mcp-signin-ttl, another org or a callback no longer listed applies to old sign-ins too.
 			g.Expires = min(g.Expires, g.SignedIn+int64(ttl/time.Second))
+			if g.Checked == 0 { // made before the check was kept: GitHub was asked at the browser sign-in.
+				g.Checked = g.SessionIssued
+			}
+			g.AccessExpires = min(g.AccessExpires, g.Checked+int64(mcpRecheckAfter/time.Second))
 			g.AccessExpires = min(g.AccessExpires, g.Expires)
 			if g.Expires <= a.now().Unix() || g.Org != cfg.Org || !a.redirectAllowed(g.RedirectURI) {
 				dropped = append(dropped, g.ID)
@@ -205,15 +223,16 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 }
 
 // learnTeams puts newly read team memberships into the person's sign-ins, so what a client holds never goes back to
-// teams they have since left.
+// teams they have since left. GitHub was just asked, so the sign-ins may refresh for another mcpRecheckAfter.
 func (a *mcpAuthorizer) learnTeams(username string, teams []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	now := a.now().Unix()
 	for _, g := range a.grants {
-		if !strings.EqualFold(g.Username, username) || (g.TeamsKnown && slices.Equal(g.Teams, teams)) {
+		if !strings.EqualFold(g.Username, username) {
 			continue
 		}
-		g.Teams, g.TeamsKnown = slices.Clone(teams), true
+		g.Teams, g.TeamsKnown, g.Checked = slices.Clone(teams), true, now
 		if err := a.saveLocked(g, nil); err != nil {
 			logx.Errorf("mcp sign-in: %v", err)
 		}
@@ -292,7 +311,7 @@ func (a *mcpAuthorizer) identify(token string) (identity, bool) {
 	}
 	return identity{
 		Username: g.Username, Kind: identityMCPOAuth, TokenID: g.ID, Expiry: g.AccessExpires,
-		Teams: g.Teams, TeamsKnown: g.TeamsKnown,
+		Teams: g.Teams, TeamsKnown: g.TeamsKnown, Scope: g.Scope,
 	}, true
 }
 
@@ -339,7 +358,7 @@ func (a *mcpAuthorizer) resourceMetadata(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource":                 a.publicURL + mcpPath,
 		"authorization_servers":    []string{a.publicURL},
-		"scopes_supported":         []string{scopeMCPRead, scopeMCPWrite},
+		"scopes_supported":         []string{scopeMCPRead, scopeMCPWrite, scopeMCPAdmin},
 		"bearer_methods_supported": []string{"header"},
 	})
 }
@@ -354,7 +373,7 @@ func (a *mcpAuthorizer) serverMetadata(w http.ResponseWriter, r *http.Request) {
 		"authorization_endpoint":                a.publicURL + "/authorize",
 		"token_endpoint":                        a.publicURL + "/token",
 		"registration_endpoint":                 a.publicURL + "/register",
-		"scopes_supported":                      []string{scopeMCPRead, scopeMCPWrite},
+		"scopes_supported":                      []string{scopeMCPRead, scopeMCPWrite, scopeMCPAdmin},
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported":      []string{"S256"},
@@ -484,7 +503,7 @@ func (a *mcpAuthorizer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"client_id": id, "client_id_issued_at": now.Unix(), "client_name": name, "redirect_uris": req.RedirectURIs,
 		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"},
-		"response_types": []string{"code"}, "scope": scopeMCPRead + " " + scopeMCPWrite,
+		"response_types": []string{"code"}, "scope": scopeMCPRead + " " + scopeMCPWrite + " " + scopeMCPAdmin,
 	})
 }
 
@@ -552,13 +571,62 @@ func destination(redirectURI string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-// handleAuthorize answers an authorization request with a code for the person whose ego session the browser holds.
+// grantedScope is what the app gets: what it asked for, capped by the person's role. Write comes with a member's
+// role, admin only with an admin of everything; read always. An app that names no scope reads and writes.
+func grantedScope(requested string, info RoleInfo) string {
+	asked := strings.Fields(requested)
+	if len(asked) == 0 {
+		asked = []string{scopeMCPRead, scopeMCPWrite}
+	}
+	out := []string{scopeMCPRead}
+	if slices.Contains(asked, scopeMCPWrite) && info.Role.rank() >= RoleMember.rank() {
+		out = append(out, scopeMCPWrite)
+	}
+	if slices.Contains(asked, scopeMCPAdmin) && info.IsAdmin {
+		out = append(out, scopeMCPAdmin)
+	}
+	return strings.Join(out, " ")
+}
+
+// capToScope narrows what a person may do to what their app's sign-in was granted.
+func capToScope(info RoleInfo, scope string) RoleInfo {
+	granted := strings.Fields(scope)
+	if !slices.Contains(granted, scopeMCPAdmin) {
+		info.IsAdmin = false
+		if info.Role.rank() > RoleMember.rank() {
+			info.Role = RoleMember
+		}
+	}
+	if !slices.Contains(granted, scopeMCPWrite) && info.Role.rank() > RoleViewer.rank() {
+		info.Role = RoleViewer
+	}
+	return info
+}
+
+// consentMark binds the Allow form to the browser session and to the request it shows, so only the person's own
+// click on this server's page issues a code.
+func (a *mcpAuthorizer) consentMark(sessionID string, req mcpAuthRequest) string {
+	return a.mac("ego-mcp-consent", sessionID, req.ClientID, req.RedirectURI, req.Challenge, req.Scope, req.State, req.Resource)
+}
+
+// handleAuthorize shows the person what an app asks for (GET) and, on their Allow, answers with a code (POST).
 func (a *mcpAuthorizer) handleAuthorize(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	var q url.Values
+	switch r.Method {
+	case http.MethodGet:
+		q = r.URL.Query()
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, maxMCPBodyBytes)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		q = r.PostForm
+	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	req, refused := a.parseAuthRequest(r.URL.Query())
+	req, refused := a.parseAuthRequest(q)
 	if refused != "" {
 		http.Error(w, "invalid request: "+refused, http.StatusBadRequest)
 		return
@@ -578,9 +646,25 @@ func (a *mcpAuthorizer) handleAuthorize(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	scope := scopeMCPRead
-	if info.Role.rank() >= RoleMember.rank() {
-		scope += " " + scopeMCPWrite
+	scope := grantedScope(req.Scope, info)
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet {
+		a.writeConsent(w, target, req, session, scope)
+		return
+	}
+	if !hmac.Equal([]byte(q.Get("consent")), []byte(a.consentMark(session.ID, req))) {
+		http.Error(w, "this approval did not come from your ego session: start the connection again from the app", http.StatusForbidden)
+		return
+	}
+	answer := target.Query()
+	if req.State != "" {
+		answer.Set("state", req.State)
+	}
+	if q.Get("decision") != "allow" {
+		answer.Set("error", "access_denied")
+		target.RawQuery = answer.Encode()
+		http.Redirect(w, r, target.String(), http.StatusFound)
+		return
 	}
 	code := randomSecret("egoc_")
 	now := a.now()
@@ -597,18 +681,61 @@ func (a *mcpAuthorizer) handleAuthorize(w http.ResponseWriter, r *http.Request) 
 	}
 	a.codes[a.hash(code)] = mcpCode{
 		grant: mcpGrant{ClientID: req.ClientID, ClientName: req.ClientName, Username: session.Username, Scope: scope, Teams: teams,
-			TeamsKnown: known, SessionIssued: session.IssuedAt, RedirectURI: req.RedirectURI, Org: a.org},
+			TeamsKnown: known, SessionIssued: session.IssuedAt, Checked: session.IssuedAt, RedirectURI: req.RedirectURI, Org: a.org},
 		sessionID: session.ID, challenge: req.Challenge, redirectURI: req.RedirectURI, expires: now.Add(mcpCodeTTL),
 	}
 	a.mu.Unlock()
-	answer := target.Query()
 	answer.Set("code", code)
-	if req.State != "" {
-		answer.Set("state", req.State)
-	}
 	target.RawQuery = answer.Encode()
-	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, target.String(), http.StatusFound)
+}
+
+// scopeWords says a granted scope in plain words for the consent page.
+func scopeWords(scope string) []string {
+	words := []string{"read findings, scores, sessions and usage you can see"}
+	granted := strings.Fields(scope)
+	if slices.Contains(granted, scopeMCPWrite) {
+		words = append(words, "register corrections and label scores")
+	}
+	if slices.Contains(granted, scopeMCPAdmin) {
+		words = append(words, "use the admin tools: change role bindings, mint and revoke tokens, purge sessions")
+	}
+	return words
+}
+
+// writeConsent is the page that asks the person. The form may be sent only here, and the answer only to the app's own
+// address: the page's form-action names both.
+func (a *mcpAuthorizer) writeConsent(w http.ResponseWriter, target *url.URL, req mcpAuthRequest, session authToken, scope string) {
+	app := req.ClientName
+	if app == "" {
+		app = "An app that did not register here"
+	}
+	back := target.Scheme + ":"
+	if target.Scheme == "http" || target.Scheme == "https" {
+		back = target.Scheme + "://" + target.Host
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+back)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	esc := html.EscapeString
+	var b strings.Builder
+	b.WriteString(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Allow access to ego?</title>` +
+		`<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5}` +
+		`code{word-break:break-all}button{font-size:1rem;padding:.4rem 1.2rem;margin-right:.6rem}</style></head><body>`)
+	b.WriteString(`<h1>Allow access to ego?</h1><p><strong>` + esc(app) + `</strong> asks to act as <strong>` + esc(session.Username) +
+		`</strong>. Its code goes to <code>` + esc(destination(req.RedirectURI)) + `</code>.</p><p>It may:</p><ul>`)
+	for _, what := range scopeWords(scope) {
+		b.WriteString(`<li>` + esc(what) + `</li>`)
+	}
+	b.WriteString(`</ul><p>Allow only an app you started yourself just now.</p><form method="post" action="/authorize">`)
+	fields := [][2]string{{"response_type", "code"}, {"client_id", req.ClientID}, {"redirect_uri", req.RedirectURI},
+		{"state", req.State}, {"code_challenge", req.Challenge}, {"code_challenge_method", "S256"}, {"scope", req.Scope},
+		{"resource", req.Resource}, {"consent", a.consentMark(session.ID, req)}}
+	for _, f := range fields {
+		b.WriteString(`<input type="hidden" name="` + f[0] + `" value="` + esc(f[1]) + `">`)
+	}
+	b.WriteString(`<button type="submit" name="decision" value="allow">Allow</button>` +
+		`<button type="submit" name="decision" value="deny">Deny</button></form></body></html>`)
+	_, _ = w.Write([]byte(b.String()))
 }
 
 // ─── tokens ────────────────────────────────────────────────────────────────
@@ -759,6 +886,9 @@ func (a *mcpAuthorizer) refresh(w http.ResponseWriter, form url.Values) {
 	case now.Unix() >= g.Expires:
 		end("the sign-in has expired: sign in again")
 		return
+	case now.Unix() >= g.Checked+int64(mcpRecheckAfter/time.Second):
+		end("your GitHub org and team membership must be checked again: sign in again")
+		return
 	case a.revoked.revoked(g.asToken()):
 		end("access was revoked")
 		return
@@ -793,7 +923,7 @@ func (a *mcpAuthorizer) rotateLocked(g *mcpGrant, now time.Time) (access, refres
 	access = randomSecret(mcpAccessPrefix)
 	refresh = a.newRefresh(g.ID, g.Turn)
 	g.AccessHash, g.RefreshHash = a.hash(access), a.hash(refresh)
-	g.AccessExpires = min(now.Add(mcpAccessTTL).Unix(), g.Expires)
+	g.AccessExpires = min(now.Add(mcpAccessTTL).Unix(), g.Expires, g.Checked+int64(mcpRecheckAfter/time.Second))
 	return access, refresh
 }
 

@@ -502,7 +502,8 @@ func Tools(b Backend, o Options) []server.ServerTool {
 			server.ServerTool{Tool: mcp.NewTool("revoke_api_token",
 				hints(false, true, true, false),
 				mcp.WithDescription("Revoke an API token by its ID (the tok-... id mint_api_token answered with): whatever "+
-					"reads with it is refused at once. Requires the caller to be an admin."),
+					"reads with it is refused at once. ego keeps no list of minted tokens: it checks the id's shape, not "+
+					"that it was minted, so copy the id exactly. Requires the caller to be an admin."),
 				mcp.WithString("token_id", mcp.Required(),
 					mcp.Description("ID of the token to revoke (tok-...), never the token itself.")),
 			), Handler: revokeAPITokenHandler(b)},

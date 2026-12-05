@@ -393,15 +393,18 @@ claude mcp add --transport http ego https://ego.example.com/mcp   # then /mcp â†
 ```
 
 The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` names `/.well-known/oauth-protected-resource` and
-`/.well-known/oauth-authorization-server`, and it registers itself) and opens ego in your browser. It works as the Triage core's sign-in does: with a
-signed-in browser the app is answered at once, with no further question; otherwise you are sent to the GitHub sign-in,
-and start the connection again from the app afterwards.
+`/.well-known/oauth-authorization-server`, and it registers itself) and opens ego in your browser. ego shows which app asks, where its answer goes and what it
+may do; only your click on Allow lets it in. A browser that is not signed in is sent to the GitHub sign-in first, and
+you start the connection again from the app afterwards.
 
-- The app acts as you: it gets what your role bindings give you at the moment of each call, admin included.
+- The app acts as you, within the scope it asked for: `ego:mcp.read` reads, `ego:mcp.write` also registers
+  corrections and labels, `ego:mcp.admin` also uses the admin tools. An app that names no scope reads and writes. It
+  never gets more than your role bindings give you at the moment of each call.
 - An access token lasts an hour and is renewed by the app. A sign-in ends after 30 days at most
   (`--mcp-signin-ttl`).
-- Org membership and teams are those read at your last sign-in. To cut somebody off before the sign-in ends, remove
-  their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
+- Org membership and teams are read from GitHub when you sign in in the browser. A sign-in renews only for 24 hours
+  after that; then the app sends you through the browser again, so somebody who left the org or a team loses what it
+  gave them within a day. To cut somebody off sooner, remove their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
   with `{"tokenId":"<signInId>"}`, the id its `mcp.signin` audit line shows. Signing out of the web UI does not end
   it. Replacing the session secret ends every sign-in.
 - Apps on your own device (a `localhost` callback, or the app's own URI scheme with a host) may sign in. A hosted app
