@@ -56,7 +56,16 @@ A session is scored only when a profile matches its kind (section 2). Then:
    00:00 UTC and the skip reason is `budget`. A profile that uses a judge family
    whose cap is 0 is a config error. Vertex managed-eval metrics are refused,
    because the budget cannot meter them, and so are metrics that need a golden
-   eval set.
+   eval set. One sender's sessions use at most `senderShare` of each cap (0 to 1):
+   by default all of it while only one sender has sent in the last week, and half
+   once several have, so no sender can use up the day for the others. `1` turns the
+   share off. Today's spend per sender is restored after a restart. A sender keeps
+   at most 256 (tenant, kind) pairs in the sampler, each with its own hourly
+   allowance; a new pair past that is skipped as `too_many_pairs`, and a pair idle
+   for two days is forgotten. A reservation is at least the size of what is judged
+   (the scored turns' user text, answer and context documents, about 4 bytes a
+   token) for each judge call, so one large session cannot pass the cap on the
+   mean of small ones.
 
 Every decision is counted by reason and shown at `GET /api/online/status`.
 

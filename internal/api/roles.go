@@ -667,14 +667,14 @@ func roleForIdentity(r *http.Request, roleStore *RoleStore, org string, ghTokens
 		}
 		return info
 	}
-	// A person signed in through an MCP client: their own bindings, resolved now. Teams read at a later sign-in are
-	// newer than the ones the client's sign-in carries.
+	// A person signed in through an MCP client: their own bindings, resolved now, capped by the scope the app was
+	// granted. Teams read at a later sign-in are newer than the ones the client's sign-in carries.
 	if id.Kind == identityMCPOAuth {
 		teams, known := roleStore.getTeams(id.Username)
 		if !known {
 			teams, known = id.Teams, id.TeamsKnown
 		}
-		return roleStore.EffectiveRole(id.Username, teams, known)
+		return capToScope(roleStore.EffectiveRole(id.Username, teams, known), id.Scope)
 	}
 	teams, known := resolveTeamsForRequest(r, roleStore, org, ghTokens, id)
 	return roleStore.EffectiveRole(id.Username, teams, known)

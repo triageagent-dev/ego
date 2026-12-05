@@ -161,7 +161,22 @@ func (e *OnlineEngine) Start(stop <-chan struct{}) {
 		logx.Warnf("online: restoring today's spend: %v", err)
 	} else {
 		spent.JudgeTokens += e.restoreFindingsSpend(now)
-		e.budget.Restore(spent, now)
+		bySender := map[string]online.Cost{}
+		if byTenant, err := e.store.OnlineSpentByTenantSince(day.UnixMilli()); err != nil {
+			logx.Warnf("online: restoring today's spend per sender: %v", err)
+		} else {
+			for tenant, c := range byTenant {
+				s := bySender[online.SenderOf(tenant)]
+				s.JudgeTokens += c.JudgeTokens
+				s.JevCalls += c.JevCalls
+				bySender[online.SenderOf(tenant)] = s
+			}
+		}
+		seen, err := e.store.OnlineSendersSince(now.Add(-7 * 24 * time.Hour).UnixMilli())
+		if err != nil {
+			logx.Warnf("online: restoring the senders of the last week: %v", err)
+		}
+		e.budget.Restore(spent, bySender, seen, now)
 	}
 	if open, err := e.store.OnlineAlerts("open", 1000); err != nil {
 		logx.Warnf("online: loading open alerts: %v", err)
@@ -286,18 +301,18 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 		e.count(d.Skip)
 		return
 	}
-	reserved, ok := e.budget.Reserve(p, now)
-	if !ok {
-		e.count(online.SkipBudget)
-		return
-	}
-
 	// The count the score covers is of the whole session, before the profile's cap takes the newest.
-	keepEvidence = true
 	covered := len(invocations)
 	if len(invocations) > p.MaxInvocations {
 		invocations = invocations[len(invocations)-p.MaxInvocations:]
 	}
+	sender := online.SenderOf(f.Tenant)
+	reserved, ok := e.budget.Reserve(p, sender, false, judgedTokens(invocations), now)
+	if !ok {
+		e.count(online.SkipBudget)
+		return
+	}
+	keepEvidence = true
 
 	evalCtx, cancel := context.WithTimeout(ctx, onlineEvalTimeout)
 	defer cancel()
@@ -332,7 +347,7 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	}
 
 	actual := online.Cost{JudgeTokens: e.judgeTokens.Load(), JevCalls: jevCalls.Load()}
-	e.budget.Settle(p, reserved, &actual, now)
+	e.budget.Settle(p, sender, false, reserved, &actual, now)
 
 	e.sessions.purgeGate.RLock()
 	defer e.sessions.purgeGate.RUnlock()
@@ -1126,4 +1141,22 @@ func (e *OnlineEngine) MergeTenants(from string, dryRun bool, merge func() (Merg
 	var err error
 	e.quiet([]string{from}, func() { res, err = merge() })
 	return res, err
+}
+
+// judgedTokens is about how many tokens of the invocations a judge prompt carries: the user's text, the answer and the
+// context documents, at 4 bytes a token.
+func judgedTokens(invocations []adk.Invocation) int64 {
+	var n int
+	for _, inv := range invocations {
+		n += len(inv.UserText())
+		if inv.FinalResponse != nil {
+			for _, part := range inv.FinalResponse.Parts {
+				n += len(part.Text)
+			}
+		}
+		for _, d := range inv.Context {
+			n += len(d.Text)
+		}
+	}
+	return int64(n / 4)
 }

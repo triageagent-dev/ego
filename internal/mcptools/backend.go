@@ -53,6 +53,13 @@ type Backend interface {
 	// RevokeAPIToken answers revoke_api_token: cuts off one API token by its id (the tok-… id mint_api_token
 	// answered with), so what uses it is refused at once. Requires an admin.
 	RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error)
+	// ListAPITokens answers list_api_tokens: the unexpired API tokens admins minted over REST or MCP, with who minted
+	// each and whether it is revoked. Requires an admin.
+	ListAPITokens(ctx context.Context) ([]MintedAPIToken, error)
+	// ListMCPSignIns answers list_mcp_signins: the apps people signed in to /mcp, in force now. Requires an admin.
+	ListMCPSignIns(ctx context.Context) ([]MCPSignIn, error)
+	// EndMCPSignIn answers end_mcp_signin: ends one such sign-in by its id. Requires an admin.
+	EndMCPSignIn(ctx context.Context, id string) (map[string]bool, error)
 
 	// PurgeSessions answers purge_sessions: removes single sessions by id, with their ledger rows and scores, and
 	// nothing else of their tenants. Requires an admin.

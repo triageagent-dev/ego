@@ -128,7 +128,7 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 720h] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret secret] [--otlp-token token] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--no-github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 720h] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret secret] [--otlp-token token] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret ...]
   ego mcp [--server-url http://localhost:8001] [--session-token ...] [--trace-dir dir] [--admin-tools]
@@ -475,12 +475,14 @@ func serveCmd(args []string) error {
 		"bearer token the OTLP/HTTP and OTLP/gRPC receivers require from senders (Authorization: Bearer ...); without it (and without a sender token) every push is refused; at least 32 bytes; falls back to EGO_OTLP_TOKEN")
 	logLevel := fs.String("log-level", env("LOG_LEVEL"),
 		"log threshold: debug, info, warn or error (default info); falls back to EGO_LOG_LEVEL")
+	githubTokens := fs.Bool("github-tokens", envBool("GITHUB_TOKENS"),
+		"accept a raw GitHub access token (the output of `gh auth token`) of an org member as a bearer on /mcp. Off by default: such a token is accepted whichever application it was issued to, and MCP clients sign in themselves (MCP sign-in) or hold an API, delegate or sender token; falls back to EGO_GITHUB_TOKENS=true")
 	noGitHubTokens := fs.Bool("no-github-tokens", envBool("NO_GITHUB_TOKENS"),
-		"refuse a raw GitHub access token (the output of `gh auth token`) as a bearer on /mcp; such a token is accepted whichever application it was issued to, so turn this on when every MCP client holds an API, delegate or sender token; falls back to EGO_NO_GITHUB_TOKENS=true")
+		"refuse a raw GitHub access token on /mcp: the default since v0.9.0, kept so existing settings still parse; wins over --github-tokens; falls back to EGO_NO_GITHUB_TOKENS=true")
 	noMCPSignIn := fs.Bool("no-mcp-signin", envBool("NO_MCP_SIGNIN"),
 		"do not let MCP clients sign a person in to /mcp with GitHub (OAuth with PKCE); they then need a token. Sign-in is offered whenever GitHub sign-in is configured; falls back to EGO_NO_MCP_SIGNIN=true")
 	mcpSignInTTL := fs.Duration("mcp-signin-ttl", envDurationOrDefault("MCP_SIGNIN_TTL", api.DefaultMCPSignInTTL),
-		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); org membership and teams are those read when they signed in; falls back to EGO_MCP_SIGNIN_TTL")
+		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); it renews only for 24h after the person's last browser sign-in, which reads their org membership and teams again; falls back to EGO_MCP_SIGNIN_TTL")
 	mcpRedirectURIs := fs.String("mcp-redirect-uris", env("MCP_REDIRECT_URIS"),
 		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: none). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
 	auditLog := fs.Bool("audit-log", envBool("AUDIT_LOG"),
@@ -508,7 +510,7 @@ func serveCmd(args []string) error {
 	}
 	if githubOAuth != nil {
 		githubOAuth.AuditLog = *auditLog
-		githubOAuth.NoGitHubTokens = *noGitHubTokens
+		githubOAuth.NoGitHubTokens = *noGitHubTokens || !*githubTokens
 		if *sessionTTL < api.MinSessionTTL || *sessionTTL > api.MaxSessionTTL {
 			return fmt.Errorf("--session-ttl must be between %s and %s, got %s", api.MinSessionTTL, api.MaxSessionTTL, *sessionTTL)
 		}

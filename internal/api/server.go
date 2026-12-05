@@ -244,7 +244,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mux.HandleFunc("/api/admin/senders/{id}", adminSenderByIDHandler(senderStore))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens", adminSenderTokensHandler(senderStore, tenantNames))
 	mux.HandleFunc("/api/admin/senders/{id}/tokens/{tokenId}", adminSenderTokenByIDHandler(senderStore))
-	mux.HandleFunc("/api/admin/api-tokens", adminAPITokensHandler(sessionSecret))
+	mux.HandleFunc("/api/admin/api-tokens", adminAPITokensHandler(sessionSecret, revoked))
 
 	uiDist, err := fs.Sub(uiassets.DistFS, "dist")
 	if err != nil {
@@ -340,12 +340,15 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	mcpTools.senders = senderStore
 	mcpTools.sessionSecret = sessionSecret
 	mcpTools.revoked = revoked
-	mcpSignIn, err := newMCPAuthorizer(githubOAuth, roleStore, revoked, proxies, archive)
+	mcpSignIn, err := newMCPAuthorizer(githubOAuth, roleStore, revoked, archive)
 	if err != nil {
 		return fmt.Errorf("MCP sign-in: %w", err)
 	}
+	mcpTools.signIns = mcpSignIn
 	if mcpSignIn != nil {
 		mcpSignIn.register(topMux)
+		mux.HandleFunc("/api/admin/mcp-signins", adminMCPSignInsHandler(mcpSignIn))
+		mux.HandleFunc("/api/admin/mcp-signins/{id}", adminMCPSignInsHandler(mcpSignIn))
 		logx.Infof("MCP clients may sign in at %s%s (a sign-in lasts at most %s)", githubOAuth.PublicURL, mcpPath, mcpSignIn.signInTTL)
 	}
 	topMux.Handle(mcpPath, mcpRoute(sessionSecret, senderStore, roleStore, roleOrg, ghTokens, revoked, mcpTools, mcpSignIn))

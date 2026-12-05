@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,42 @@ type mcpBackend struct {
 	sessionSecret string
 	// revoked records the API tokens revoke_api_token cuts off; nil (no session secret, or a test) revokes none.
 	revoked *revocations
+	// signIns is the MCP sign-in, for list_mcp_signins and end_mcp_signin; nil when it is off.
+	signIns *mcpAuthorizer
+}
+
+func (b *mcpBackend) ListMCPSignIns(ctx context.Context) ([]mcptools.MCPSignIn, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.signIns == nil {
+		return nil, errors.New("MCP sign-in is off on this server")
+	}
+	out := []mcptools.MCPSignIn{}
+	for _, s := range b.signIns.list() {
+		out = append(out, mcptools.MCPSignIn{ID: s.ID, Username: s.Username, Client: s.Client, To: s.To, Scope: s.Scope,
+			SignedIn: time.Unix(s.SignedIn, 0).UTC().Format(time.RFC3339), Checked: time.Unix(s.Checked, 0).UTC().Format(time.RFC3339),
+			Expires: time.Unix(s.Expires, 0).UTC().Format(time.RFC3339)})
+	}
+	return out, nil
+}
+
+func (b *mcpBackend) EndMCPSignIn(ctx context.Context, id string) (map[string]bool, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.signIns == nil {
+		return nil, errors.New("MCP sign-in is off on this server")
+	}
+	ended, err := b.signIns.end(strings.TrimSpace(id))
+	if err != nil {
+		return nil, fmt.Errorf("failed to end the sign-in: %w", err)
+	}
+	if !ended {
+		return nil, errors.New("no sign-in in force has that id (list_mcp_signins lists them)")
+	}
+	auditLog(ctx, "mcp.signin.end", "signInId", id, "via", "mcp")
+	return map[string]bool{"ended": true}, nil
 }
 
 // newMCPBackend returns the in-process mcptools.Backend. archive, online and roles may be nil, as they are when
@@ -361,6 +398,9 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 	if err != nil {
 		return nil, err
 	}
+	if err := keepMinted(ctx, b.revoked, out); err != nil {
+		return nil, fmt.Errorf("failed to list the token, so it is not handed out: %w", err)
+	}
 	auditLog(ctx, "apitoken.mint", "name", out.Name, "role", string(out.Role),
 		"tenants", strings.Join(out.Tenants, ","), "tokenId", out.ID, "expiresAt", out.ExpiresAt, "via", "mcp")
 	return &mcptools.APIToken{Token: out.Token, ID: out.ID, Name: out.Name, Role: string(out.Role),
@@ -371,6 +411,10 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 // (365 days), after which the token has expired anyway.
 const apiTokenRevocationKeep = 366 * 24 * time.Hour
 
+// apiTokenID is the shape of the id newRandomID("tok") makes. An id of another shape is refused rather than answered
+// as revoked; one of this shape that ego has no record of is revoked and answered with listed false.
+var apiTokenID = regexp.MustCompile(`^tok-[A-Za-z0-9_-]{22}$`)
+
 func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[string]bool, error) {
 	if !roleInfoOrOpen(ctx).IsAdmin {
 		return nil, errors.New("admin role required")
@@ -379,14 +423,32 @@ func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[st
 		return nil, errors.New("token revocation requires --session-secret to be enabled")
 	}
 	tokenID = strings.TrimSpace(tokenID)
-	if !strings.HasPrefix(tokenID, "tok-") {
-		return nil, errors.New("an API token id starts with tok- (the id mint_api_token answered with, never the token)")
+	if !apiTokenID.MatchString(tokenID) {
+		return nil, errors.New("not an API token id: an id is tok- and 22 letters, digits, - or _ (the id mint_api_token answered with, never the token)")
 	}
 	if err := b.revoked.RevokeToken(tokenID, time.Now().Add(apiTokenRevocationKeep).Unix()); err != nil {
 		return nil, fmt.Errorf("failed to record the revocation: %w", err)
 	}
 	auditLog(ctx, "revocation.add", "tokenId", tokenID, "via", "mcp")
-	return map[string]bool{"revoked": true}, nil
+	// listed false: ego has no record of minting it (minted before the list was kept, on the command line, or the
+	// id is mistyped). The id is revoked all the same.
+	return map[string]bool{"revoked": true, "listed": b.revoked.isMinted(tokenID)}, nil
+}
+
+func (b *mcpBackend) ListAPITokens(ctx context.Context) ([]mcptools.MintedAPIToken, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.revoked == nil {
+		return nil, errors.New("API tokens require --session-secret to be enabled")
+	}
+	out := []mcptools.MintedAPIToken{}
+	for _, m := range b.revoked.listMinted() {
+		out = append(out, mcptools.MintedAPIToken{ID: m.ID, Name: m.Name, Role: string(m.Role), Tenants: m.Tenants, Minter: m.Minter,
+			IssuedAt: time.Unix(m.IssuedAt, 0).UTC().Format(time.RFC3339), ExpiresAt: time.Unix(m.ExpiresAt, 0).UTC().Format(time.RFC3339),
+			Revoked: m.Revoked})
+	}
+	return out, nil
 }
 
 func (b *mcpBackend) EgoScore(ctx context.Context, q mcptools.ActivityQuery) ([]mcptools.TurnScore, error) {

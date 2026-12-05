@@ -403,7 +403,8 @@ func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessio
 	if len(invocations) > p.MaxInvocations {
 		invocations = invocations[len(invocations)-p.MaxInvocations:]
 	}
-	reserved, ok := e.budget.Reserve(p, now)
+	// A person asked for it: the server's own spend, held to the caps only.
+	reserved, ok := e.budget.Reserve(p, "", true, judgedTokens(invocations), now)
 	if !ok {
 		return nil, anchorBudget
 	}
@@ -426,7 +427,7 @@ func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessio
 		}
 	}
 	actual.JevCalls = jevCalls.Load()
-	e.budget.Settle(p, reserved, &actual, now)
+	e.budget.Settle(p, "", true, reserved, &actual, now)
 	e.persistSpend(now, actual.JudgeTokens)
 	return scores, anchorScored
 }

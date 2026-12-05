@@ -385,6 +385,30 @@ type APIToken struct {
 	ExpiresAt string   `json:"expires_at"`
 }
 
+// MCPSignIn is one entry of list_mcp_signins: an app a person signed in to /mcp. Never a token.
+type MCPSignIn struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Client   string `json:"client,omitempty"`
+	To       string `json:"to"`
+	Scope    string `json:"scope"`
+	SignedIn string `json:"signed_in"`
+	Checked  string `json:"github_checked"`
+	Expires  string `json:"expires"`
+}
+
+// MintedAPIToken is one entry of list_api_tokens: an API token an admin minted over REST or MCP, never the token.
+type MintedAPIToken struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Role      string   `json:"role"`
+	Tenants   []string `json:"tenants"`
+	Minter    string   `json:"minter,omitempty"`
+	IssuedAt  string   `json:"issued_at"`
+	ExpiresAt string   `json:"expires_at"`
+	Revoked   bool     `json:"revoked"`
+}
+
 // Quality is the result of get_quality: how the caller's tenants are doing over the last Hours.
 type Quality struct {
 	Hours int    `json:"hours"`

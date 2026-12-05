@@ -2,6 +2,7 @@ package online
 
 import (
 	"math"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,6 +25,8 @@ const (
 	SkipTrivial     = "trivial"
 	SkipDaily       = "daily_cap"
 	SkipCutInput    = "cut_input"
+	// SkipPairs: the sender already has maxPairsPerSender (tenant, kind) pairs in use; a new one is not taken on.
+	SkipPairs = "too_many_pairs"
 )
 
 // Decision is the sampler's answer for one session.
@@ -105,7 +108,16 @@ type stream struct {
 	// day and today count what was sampled this UTC day, for a profile's daily cap.
 	day   string
 	today int
+	// last is when a session of the pair was last seen: a pair idle for streamMemory is forgotten.
+	last time.Time
 }
+
+// maxPairsPerSender bounds the (tenant, kind) pairs one sender keeps in the sampler: names are the sender's to choose,
+// and each pair has its own hourly allowance. streamMemory is how long an idle pair is kept.
+const (
+	maxPairsPerSender = 256
+	streamMemory      = 48 * time.Hour
+)
 
 // seenKey is what the duplicate check remembers of a session: one tenant's session never makes another's a repeat.
 func (f Features) seenKey() string { return f.Tenant + "\x00" + f.Fingerprint }
@@ -144,6 +156,7 @@ func (s *Sampler) Seed(tenant, kind string, n int, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.streamLocked(tenant, kind)
+	st.last = now
 	st.rollDay(now)
 	st.today += n
 }
@@ -176,7 +189,11 @@ func (s *Sampler) DecideCapped(f Features, perHour float64, perDay int, now time
 	defer s.mu.Unlock()
 	s.pruneLocked(now)
 
+	if s.streams[f.Tenant+"\x00"+f.Kind] == nil && s.pairsOfLocked(SenderOf(f.Tenant)) >= maxPairsPerSender {
+		return Decision{Skip: SkipPairs}
+	}
 	st := s.streamLocked(f.Tenant, f.Kind)
+	st.last = now
 	st.rollDay(now)
 
 	var reasons []string
@@ -250,11 +267,27 @@ func (s *Sampler) pruneLocked(now time.Time) {
 			delete(s.seen, fp)
 		}
 	}
-	for _, st := range s.streams {
+	for key, st := range s.streams {
+		if !st.last.IsZero() && now.Sub(st.last) > streamMemory {
+			delete(s.streams, key)
+			continue
+		}
 		for vm, t := range st.versions {
 			if now.Sub(t) > 2*changeMemory {
 				delete(st.versions, vm)
 			}
 		}
 	}
+}
+
+// pairsOfLocked counts the (tenant, kind) pairs of one sender.
+func (s *Sampler) pairsOfLocked(sender string) int {
+	n := 0
+	for key := range s.streams {
+		tenant, _, _ := strings.Cut(key, "\x00")
+		if SenderOf(tenant) == sender {
+			n++
+		}
+	}
+	return n
 }

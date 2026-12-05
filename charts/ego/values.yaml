@@ -91,9 +91,10 @@ auth:
   # -- Log the GitHub user name of every sign-in and refused sign-in (--audit-log). Off: the sign-in trail carries no
   # user names. Changes of access (role bindings, senders, ingest tokens, revocations) are always logged with the actor.
   auditLog: false
-  # -- Accept a raw GitHub access token (the output of `gh auth token`) as a bearer on /mcp. Such a token is accepted
-  # whichever application it was issued to. false (--no-github-tokens): MCP clients need an API, delegate or sender token.
-  githubTokens: true
+  # -- Accept a raw GitHub access token (the output of `gh auth token`) of an org member as a bearer on /mcp
+  # (--github-tokens). Such a token is accepted whichever application it was issued to, so it is off: MCP clients sign
+  # in themselves (mcpSignIn) or hold an API, delegate or sender token.
+  githubTokens: false
   # -- How long a browser session lasts before the user signs in again (--session-ttl, 5m to 24h; empty: 8h). Org
   # membership and teams are read at sign-in, so a member removed from the org keeps access until the session ends.
   sessionTTL: ""
@@ -101,7 +102,8 @@ auth:
   # Needs publicUrl. The gateway must route /.well-known/oauth-*, /register, /authorize and /token (httpRoute.rootPaths).
   mcpSignIn:
     enabled: true
-    # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 720h).
+    # -- How long a client's sign-in lasts at most (--mcp-signin-ttl, 1h to 720h; empty: 168h). It renews only for 24h
+    # after the person's last browser sign-in, which reads their org membership and teams from GitHub.
     ttl: ""
     # -- https callbacks of hosted MCP clients, compared exactly (--mcp-redirect-uris; empty: no hosted client). Apps
     # on the person's own device may always sign in.

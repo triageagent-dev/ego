@@ -393,15 +393,19 @@ claude mcp add --transport http ego https://ego.example.com/mcp   # then /mcp �
 ```
 
 The app finds the sign-in itself (OAuth 2.1 with PKCE: the `401` names `/.well-known/oauth-protected-resource` and
-`/.well-known/oauth-authorization-server`, and it registers itself) and opens ego in your browser. It works as the Triage core's sign-in does: with a
-signed-in browser the app is answered at once, with no further question; otherwise you are sent to the GitHub sign-in,
-and start the connection again from the app afterwards.
+`/.well-known/oauth-authorization-server`, and it registers itself) and opens ego in your browser. ego shows which app asks, where its answer goes and what it
+may do; only your click on Allow lets it in. A browser that is not signed in is sent to the GitHub sign-in first, and
+you start the connection again from the app afterwards.
 
-- The app acts as you: it gets what your role bindings give you at the moment of each call, admin included.
-- An access token lasts an hour and is renewed by the app. A sign-in ends after 30 days at most
-  (`--mcp-signin-ttl`).
-- Org membership and teams are those read at your last sign-in. To cut somebody off before the sign-in ends, remove
-  their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
+- The app acts as you, within the scope it asked for: `ego:mcp.read` reads, `ego:mcp.write` also registers
+  corrections and labels, `ego:mcp.admin` also uses the admin tools. An app that names no scope reads and writes. It
+  never gets more than your role bindings give you at the moment of each call.
+- An access token lasts an hour and is renewed by the app. A sign-in ends after 7 days at most
+  (`--mcp-signin-ttl`, up to 30 days). An admin lists the sign-ins in force and ends one with `list_mcp_signins` and
+  `end_mcp_signin` (REST: `GET /api/admin/mcp-signins`, `DELETE /api/admin/mcp-signins/{id}`).
+- Org membership and teams are read from GitHub when you sign in in the browser. A sign-in renews only for 24 hours
+  after that; then the app sends you through the browser again, so somebody who left the org or a team loses what it
+  gave them within a day. To cut somebody off sooner, remove their role binding, or revoke them: `POST /api/admin/revocations {"subject":"<login>"}`. One sign-in is revoked
   with `{"tokenId":"<signInId>"}`, the id its `mcp.signin` audit line shows. Signing out of the web UI does not end
   it. Replacing the session secret ends every sign-in.
 - Apps on your own device (a `localhost` callback, or the app's own URI scheme with a host) may sign in. A hosted app
@@ -458,7 +462,10 @@ its own, so a call cannot ask for `spots/<other>`. ego then drops the call's `te
 | `mint_sender_token` | Mint an ingest token (`egs_…`) for an existing sender: `sender` (with `create_sender` it is registered first), `label`, `tenant`, `tenant_name`, `mcp`. The token is in the answer once. Admin; on stdio only with `--admin-tools`. |
 | `mint_api_token` | Mint an API token that reads the REST API as a bearer value, for a service that reads ego's data: `name`, `role` (`viewer` default, or `member`; never `admin`), `tenants` (required: `<sender>/<tenant>` keys or `<sender>/*`, never `*`), `ttl_days` (1 to 365, default 90). The token is in the answer once and ego keeps no copy: put it in a secret store, never into a chat or a log. Admin; on stdio only with `--admin-tools`. |
 | `revoke_sender_token` | Revoke an ingest token by `sender` and `token_id` (the `st-…` id, never the token): what uses it is refused at once. Admin; on stdio only with `--admin-tools`. |
-| `revoke_api_token` | Revoke an API token by `token_id` (the `tok-…` id `mint_api_token` answered with, never the token): what reads with it is refused at once. Admin; on stdio only with `--admin-tools`. |
+| `list_mcp_signins` | The apps people signed in to `/mcp`, in force now: person, app, where its codes went, scope, when GitHub was last asked, expiry; never a token. REST twin `GET /api/admin/mcp-signins`. Admin; on stdio only with `--admin-tools`. |
+| `end_mcp_signin` | End one such sign-in by `signin_id`: its token is refused at once and it cannot renew. REST twin `DELETE /api/admin/mcp-signins/{id}`. Admin; on stdio only with `--admin-tools`. |
+| `list_api_tokens` | The unexpired API tokens admins minted (`mint_api_token`, the admin page, `POST /api/admin/api-tokens`): id, label, role, tenants, who minted it, expiry, revoked or not; never the token. REST twin `GET /api/admin/api-tokens`. Revoking a person also revokes the tokens they minted. Admin; on stdio only with `--admin-tools`. |
+| `revoke_api_token` | Revoke an API token by `token_id` (the `tok-…` id `mint_api_token` answered with, never the token): what reads with it is refused at once. The answer's `listed` says whether ego has a record of minting it. Admin; on stdio only with `--admin-tools`. |
 | `purge_sessions` | Remove single sessions by `session_ids`, each with its ledger rows, scores, context documents, online run results and labels, and nothing else of its tenant: for a session filed under the wrong tenant. A finding that quotes one loses its diagnosis. `dry_run` counts first; it cannot be undone. An unknown argument is refused. Admin; on stdio only with `--admin-tools`. |
 | `list_role_bindings`, `set_role_binding`, `delete_role_binding` | Manage roles. Admin; on stdio only with `--admin-tools`. |
 
@@ -624,9 +631,9 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_AUDIT_LOG` | `--audit-log` | Log the GitHub user name of every sign-in and refused sign-in (off by default). Changes of access (role bindings, senders, ingest tokens, revocations, finding reviews) are always logged with the acting identity |
 | `EGO_SESSION_TTL` | `--session-ttl` | How long a browser session lasts before the user signs in again (default 8h, 5m to 24h). Org membership and teams are read at sign-in |
 | `EGO_NO_MCP_SIGNIN` | `--no-mcp-signin` | Do not let MCP apps sign a person in to `/mcp`; they need a token |
-| `EGO_MCP_SIGNIN_TTL` | `--mcp-signin-ttl` | How long such a sign-in lasts at most (default `720h`) |
+| `EGO_MCP_SIGNIN_TTL` | `--mcp-signin-ttl` | How long such a sign-in lasts at most (default `168h`, at most `720h`) |
 | `EGO_MCP_REDIRECT_URIS` | `--mcp-redirect-uris` | https callbacks of hosted MCP apps that may sign in, comma-separated (default: none) |
-| `EGO_NO_GITHUB_TOKENS` | `--no-github-tokens` | Refuse a raw GitHub access token on `/mcp` (accepted by default, whichever application it was issued to); MCP clients then need an API, delegate or sender token |
+| `EGO_GITHUB_TOKENS` | `--github-tokens` | Accept a raw GitHub access token of an org member on `/mcp` (off by default: such a token is accepted whichever application it was issued to). A person revoked by subject is refused with one from then on. `--no-github-tokens` is still accepted and keeps it off |
 | `EGO_ONLINE_CONFIG` | `--online-config` | Online evaluation config file |
 | `EGO_DECISION_URL`, `EGO_DECISION_MODEL`, `EGO_DECISION_MAX_STATE_BYTES` | (`ego run`: `--jev-model`) | The decision model behind the `jev_*` metrics; empty: the hosted default |
 | `EGO_DECISION_API_KEY` or `EGO_DECISION_TOKEN_FILE` | (`ego run`: `--jev-api-key`, `--jev-token-file`) | Its credential: a key, or a file read on every call and sent as the bearer (a projected ServiceAccount token for a gateway that checks a JWT); never both |

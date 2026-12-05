@@ -1,6 +1,7 @@
 package online
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,6 +23,21 @@ type BudgetMeter struct {
 	spent    Cost
 	reserved Cost
 	estimate map[string]Cost
+	// bySender is today's spend and reservations of each sender, for the sender share.
+	bySender map[string]*Cost
+	// senders is when each sender last had a session reserved: how many send decides the automatic share.
+	senders map[string]time.Time
+}
+
+// senderMemory is how long a sender counts as one that sends, for the automatic share.
+const senderMemory = 7 * 24 * time.Hour
+
+// SenderOf is the sender of a tenant key (sender/label); a key without "/" is the shared token's, sender "".
+func SenderOf(tenant string) string {
+	if i := strings.Index(tenant, "/"); i >= 0 {
+		return tenant[:i]
+	}
+	return ""
 }
 
 // Initial estimates before a profile has been scored once.
@@ -31,7 +47,7 @@ const (
 )
 
 func NewBudgetMeter(caps Budget) *BudgetMeter {
-	return &BudgetMeter{caps: caps, estimate: map[string]Cost{}}
+	return &BudgetMeter{caps: caps, estimate: map[string]Cost{}, bySender: map[string]*Cost{}, senders: map[string]time.Time{}}
 }
 
 func (b *BudgetMeter) rollLocked(now time.Time) {
@@ -39,7 +55,39 @@ func (b *BudgetMeter) rollLocked(now time.Time) {
 	if day != b.day {
 		b.day = day
 		b.spent = Cost{}
+		for k, c := range b.bySender {
+			if c.JudgeTokens == 0 && c.JevCalls == 0 {
+				delete(b.bySender, k)
+				continue
+			}
+			*c = Cost{} // a reservation across midnight is released against nothing; Settle keeps it at zero.
+		}
+		for k, at := range b.senders {
+			if now.Sub(at) > senderMemory {
+				delete(b.senders, k)
+			}
+		}
 	}
+}
+
+// shareLocked is the part of each cap one sender may use now.
+func (b *BudgetMeter) shareLocked() float64 {
+	if b.caps.SenderShare > 0 {
+		return b.caps.SenderShare
+	}
+	if len(b.senders) > 1 {
+		return 0.5
+	}
+	return 1
+}
+
+func (b *BudgetMeter) senderLocked(sender string) *Cost {
+	c := b.bySender[sender]
+	if c == nil {
+		c = &Cost{}
+		b.bySender[sender] = c
+	}
+	return c
 }
 
 // Estimate is the expected cost of scoring one session with p.
@@ -64,12 +112,39 @@ func (b *BudgetMeter) estimateLocked(p Profile) Cost {
 	return c
 }
 
-// Reserve books the estimate for p if it fits under both caps today.
-func (b *BudgetMeter) Reserve(p Profile, now time.Time) (Cost, bool) {
+// Reserve books the estimate for p if it fits under both caps today, and under the sender's share of them. sender is
+// whose session it is; a reservation of the server's own (a person re-scoring a labelled session) passes "" with
+// system true and is held to the caps only.
+//
+// inputTokens is the size of what will be judged (the scored invocations' text, about 4 bytes a token): every judge
+// prompt carries it, so the reservation is at least that many tokens per judge call, however cheap the profile's
+// earlier sessions were. A large session cannot slip past the caps on the average of small ones.
+func (b *BudgetMeter) Reserve(p Profile, sender string, system bool, inputTokens int64, now time.Time) (Cost, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rollLocked(now)
-	return b.reserveLocked(b.estimateLocked(p))
+	est := b.estimateLocked(p)
+	if p.UsesJudge() && inputTokens > 0 {
+		est.JudgeTokens = max(est.JudgeTokens, inputTokens*p.JudgeCalls())
+	}
+	if system {
+		return b.reserveLocked(est)
+	}
+	b.senders[sender] = now
+	mine := b.senderLocked(sender)
+	share := b.shareLocked()
+	over := func(have, est, limit int64) bool {
+		return est > 0 && float64(have+est) > share*float64(limit)
+	}
+	if over(mine.JudgeTokens, est.JudgeTokens, b.caps.JudgeTokensPerDay) || over(mine.JevCalls, est.JevCalls, b.caps.JevCallsPerDay) {
+		return Cost{}, false
+	}
+	got, ok := b.reserveLocked(est)
+	if ok {
+		mine.JudgeTokens += got.JudgeTokens
+		mine.JevCalls += got.JevCalls
+	}
+	return got, ok
 }
 
 // ReserveJudge books a judge call that belongs to no profile (the findings pass) under the same daily token cap.
@@ -108,11 +183,26 @@ func (b *BudgetMeter) reserveLocked(est Cost) (Cost, bool) {
 	return est, true
 }
 
-// Settle releases a reservation and books the actual cost. A nil actual
-// (the session was not scored after all) only releases.
-func (b *BudgetMeter) Settle(p Profile, reserved Cost, actual *Cost, now time.Time) {
+// Settle releases a reservation and books the actual cost, to the sender as Reserve did. A nil actual (the session
+// was not scored after all) only releases.
+func (b *BudgetMeter) Settle(p Profile, sender string, system bool, reserved Cost, actual *Cost, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !system {
+		day := b.day
+		b.rollLocked(now)
+		// Looked up after the roll, which may drop the sender's entry.
+		mine := b.senderLocked(sender)
+		if day == b.day {
+			mine.JudgeTokens -= reserved.JudgeTokens
+			mine.JevCalls -= reserved.JevCalls
+		}
+		if actual != nil {
+			mine.JudgeTokens += actual.JudgeTokens
+			mine.JevCalls += actual.JevCalls
+		}
+		mine.JudgeTokens, mine.JevCalls = max(mine.JudgeTokens, 0), max(mine.JevCalls, 0)
+	}
 	b.settleLocked(p.Key(), reserved, actual, now)
 }
 
@@ -137,12 +227,23 @@ func (b *BudgetMeter) settleLocked(key string, reserved Cost, actual *Cost, now 
 	}
 }
 
-// Restore sets today's spend after a restart (from online_scores).
-func (b *BudgetMeter) Restore(spent Cost, now time.Time) {
+// Restore sets today's spend after a restart (from online_scores): the total, each sender's part of it, and the
+// senders seen in the last week with when.
+func (b *BudgetMeter) Restore(spent Cost, bySender map[string]Cost, seen map[string]time.Time, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rollLocked(now)
 	b.spent = spent
+	for s, c := range bySender {
+		mine := b.senderLocked(s)
+		mine.JudgeTokens += c.JudgeTokens
+		mine.JevCalls += c.JevCalls
+	}
+	for s, at := range seen {
+		if now.Sub(at) <= senderMemory && at.After(b.senders[s]) {
+			b.senders[s] = at
+		}
+	}
 }
 
 // BudgetStatus is the meter's state for /api/online/status.
@@ -151,11 +252,13 @@ type BudgetStatus struct {
 	Caps     Budget `json:"caps"`
 	Spent    Cost   `json:"spent"`
 	Reserved Cost   `json:"reserved"`
+	// SenderShare is the part of each cap one sender may use now.
+	SenderShare float64 `json:"senderShare"`
 }
 
 func (b *BudgetMeter) Status(now time.Time) BudgetStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rollLocked(now)
-	return BudgetStatus{Day: b.day, Caps: b.caps, Spent: b.spent, Reserved: b.reserved}
+	return BudgetStatus{Day: b.day, Caps: b.caps, Spent: b.spent, Reserved: b.reserved, SenderShare: b.shareLocked()}
 }

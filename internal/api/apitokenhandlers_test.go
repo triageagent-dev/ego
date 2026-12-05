@@ -35,7 +35,7 @@ func postAPIToken(h http.HandlerFunc, info RoleInfo, body string) (*httptest.Res
 var tokenAdmin = RoleInfo{Role: RoleAdmin, IsAdmin: true}
 
 func TestAdminAPITokensHandler_AdminMintsAndNonAdminIsRefused(t *testing.T) {
-	h := adminAPITokensHandler(apiTokenTestSecret)
+	h := adminAPITokensHandler(apiTokenTestSecret, nil)
 	rec, out := postAPIToken(h, tokenAdmin, `{"name":"reporting-service","tenants":["acme/*"]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin = %d %s", rec.Code, rec.Body.String())
@@ -58,19 +58,25 @@ func TestAdminAPITokensHandler_AdminMintsAndNonAdminIsRefused(t *testing.T) {
 			t.Errorf("role %s = %d, want 403", info.Role, rec.Code)
 		}
 	}
-	if rec, _ := postAPIToken(adminAPITokensHandler(apiTokenTestSecret), tokenAdmin, `{"name":"x","tenants":["a/b"],"extra":1}`); rec.Code != http.StatusBadRequest {
+	if rec, _ := postAPIToken(adminAPITokensHandler(apiTokenTestSecret, nil), tokenAdmin, `{"name":"x","tenants":["a/b"],"extra":1}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown key = %d, want 400", rec.Code)
 	}
-	req := withRoleInfoForTest(tokenAdmin)(httptest.NewRequest(http.MethodGet, "/api/admin/api-tokens", nil))
+	req := withRoleInfoForTest(tokenAdmin)(httptest.NewRequest(http.MethodDelete, "/api/admin/api-tokens", nil))
 	rr := httptest.NewRecorder()
 	h(rr, req)
 	if rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("GET = %d, want 405", rr.Code)
+		t.Errorf("DELETE = %d, want 405", rr.Code)
+	}
+	member := withRoleInfoForTest(RoleInfo{Role: RoleMember})(httptest.NewRequest(http.MethodGet, "/api/admin/api-tokens", nil))
+	rr = httptest.NewRecorder()
+	h(rr, member)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("GET by a member = %d, want 403", rr.Code)
 	}
 }
 
 func TestAdminAPITokensHandler_NeverMintsAnAdminToken(t *testing.T) {
-	h := adminAPITokensHandler(apiTokenTestSecret)
+	h := adminAPITokensHandler(apiTokenTestSecret, nil)
 	if rec, _ := postAPIToken(h, tokenAdmin, `{"name":"x","role":"admin","tenants":["acme/*"]}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "admin token cannot be minted") {
 		t.Errorf("admin role = %d %s, want 400", rec.Code, rec.Body.String())
 	}
@@ -84,7 +90,7 @@ func TestAdminAPITokensHandler_NeverMintsAnAdminToken(t *testing.T) {
 }
 
 func TestAdminAPITokensHandler_RefusesBadTenants(t *testing.T) {
-	h := adminAPITokensHandler(apiTokenTestSecret)
+	h := adminAPITokensHandler(apiTokenTestSecret, nil)
 	for name, tenants := range map[string]string{
 		"absent":         ``,
 		"empty":          `"tenants":[],`,
@@ -108,7 +114,7 @@ func TestAdminAPITokensHandler_RefusesBadTenants(t *testing.T) {
 }
 
 func TestAdminAPITokensHandler_NameAndLifetime(t *testing.T) {
-	h := adminAPITokensHandler(apiTokenTestSecret)
+	h := adminAPITokensHandler(apiTokenTestSecret, nil)
 	for name, body := range map[string]string{
 		"no name":       `{"tenants":["a/b"]}`,
 		"blank name":    `{"name":"  ","tenants":["a/b"]}`,
@@ -140,7 +146,7 @@ func TestAdminAPITokensHandler_NameAndLifetime(t *testing.T) {
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestAdminAPITokensHandler_NoSessionSecret(t *testing.T) {
-	rec, out := postAPIToken(adminAPITokensHandler(""), tokenAdmin, `{"name":"x","tenants":["a/b"]}`)
+	rec, out := postAPIToken(adminAPITokensHandler("", nil), tokenAdmin, `{"name":"x","tenants":["a/b"]}`)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(out.Error, "--session-secret") || out.Data.Token != "" {
 		t.Errorf("no secret = %d %s, want 503 naming --session-secret", rec.Code, rec.Body.String())
 	}
@@ -168,7 +174,7 @@ func TestMintedAPIToken_WorksOnRESTAndIsTenantLimited(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/tenants", tenantsHandler(store, names))
 	mux.HandleFunc("/api/evalsets", saveEvalSetHandler(archive))
-	mux.HandleFunc("/api/admin/api-tokens", adminAPITokensHandler(apiTokenTestSecret))
+	mux.HandleFunc("/api/admin/api-tokens", adminAPITokensHandler(apiTokenTestSecret, nil))
 	h := requireSession(apiTokenTestSecret, nil, revoked, withRole(roles, "", nil, mux.ServeHTTP))
 
 	do := func(method, path, token, body string) (int, []byte) {
@@ -257,7 +263,7 @@ func TestAPITokenMintIsAuditedWithoutTheToken(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	h := adminAPITokensHandler(apiTokenTestSecret)
+	h := adminAPITokensHandler(apiTokenTestSecret, nil)
 	req := withIdentity(withRoleInfo(httptest.NewRequest(http.MethodPost, "/api/admin/api-tokens",
 		strings.NewReader(`{"name":"reporting-service","tenants":["acme/*"],"ttlDays":30}`)).Context(), tokenAdmin),
 		identity{Username: "alice", Kind: identityGitHub})
@@ -385,6 +391,11 @@ func TestRevokeAPIToken_CutsOffAMintedToken(t *testing.T) {
 	if _, err := b.RevokeAPIToken(admin, minted.Token); err == nil {
 		t.Error("the token itself was taken as an id")
 	}
+	for _, typo := range []string{"tok-", "tok-abc", minted.ID + "x", minted.ID[:len(minted.ID)-1], minted.ID[:10] + "!" + minted.ID[11:]} {
+		if _, err := b.RevokeAPIToken(admin, typo); err == nil {
+			t.Errorf("a mistyped id %q was answered as revoked", typo)
+		}
+	}
 	if out, err := b.RevokeAPIToken(admin, minted.ID); err != nil || !out["revoked"] {
 		t.Fatalf("revoke = %v, %v", out, err)
 	}
@@ -393,5 +404,113 @@ func TestRevokeAPIToken_CutsOffAMintedToken(t *testing.T) {
 	}
 	if _, err := (&mcpBackend{}).RevokeAPIToken(admin, minted.ID); err == nil || !strings.Contains(err.Error(), "--session-secret") {
 		t.Errorf("no revocation store: %v", err)
+	}
+}
+
+// A minted API token is listed with who minted it, never as the token; the list survives a restart; a revocation of
+// the minter reaches the tokens they minted before it, not later ones; revoke_api_token says whether it knew the id.
+func TestMintedAPITokensAreListedAndFollowTheirMinter(t *testing.T) {
+	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "tokens.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	revoked, err := newRevocations(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &mcpBackend{sessionSecret: apiTokenTestSecret, revoked: revoked}
+	admin := withIdentity(withRoleInfo(context.Background(), tokenAdmin), identity{Username: "Ann", Kind: identityGitHub})
+	first, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "panels", Tenants: []string{"acme/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := b.ListAPITokens(admin)
+	if err != nil || len(listed) != 1 || listed[0].ID != first.ID || listed[0].Minter != "ann" || listed[0].Revoked {
+		t.Fatalf("list = %+v, %v", listed, err)
+	}
+	var stored string
+	if err := archive.db.QueryRow(`SELECT data FROM api_tokens`).Scan(&stored); err != nil || strings.Contains(stored, first.Token) {
+		t.Fatalf("stored = %q, %v", stored, err)
+	}
+	if _, err := b.ListAPITokens(withRoleInfo(context.Background(), RoleInfo{Role: RoleMember})); err == nil {
+		t.Error("a member listed the tokens")
+	}
+
+	// Ann is revoked; her token goes with her, one minted after it stays.
+	tok, _ := parseToken(first.Token, apiTokenTestSecret)
+	if err := revoked.RevokeSubject("ann", time.Unix(tok.IssuedAt, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked.revoked(tok) {
+		t.Error("the token outlived its minter's revocation")
+	}
+	time.Sleep(1100 * time.Millisecond) // a whole second later, as issue times are seconds
+	later, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "later", Tenants: []string{"acme/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	laterTok, _ := parseToken(later.Token, apiTokenTestSecret)
+	if revoked.revoked(laterTok) {
+		t.Error("a token minted after the revocation was refused")
+	}
+
+	// After a restart the list and the minter link are still there.
+	again, err := newRevocations(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.revoked(tok) || again.revoked(laterTok) || len(again.listMinted()) != 2 {
+		t.Errorf("after a restart: first revoked %v, later revoked %v, listed %d", again.revoked(tok), again.revoked(laterTok), len(again.listMinted()))
+	}
+	b2 := &mcpBackend{sessionSecret: apiTokenTestSecret, revoked: again}
+	if out, err := b2.RevokeAPIToken(admin, later.ID); err != nil || !out["listed"] {
+		t.Errorf("revoking a listed token = %v, %v", out, err)
+	}
+	if out, err := b2.RevokeAPIToken(admin, "tok-AAAAAAAAAAAAAAAAAAAAAA"); err != nil || out["listed"] {
+		t.Errorf("revoking an id ego never minted = %v, %v", out, err)
+	}
+
+	// The REST route lists them too, for an admin only.
+	h := adminAPITokensHandler(apiTokenTestSecret, again)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/api-tokens", nil).WithContext(admin)
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), first.ID) || strings.Contains(rec.Body.String(), first.Token) {
+		t.Errorf("GET = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The list says revoked when the token is: also when its label is revoked as a subject. A token that could not be
+// stored is not listed.
+func TestMintedAPITokenListMatchesWhatIsAccepted(t *testing.T) {
+	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "tokens.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := newRevocations(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &mcpBackend{sessionSecret: apiTokenTestSecret, revoked: revoked}
+	admin := withIdentity(withRoleInfo(context.Background(), tokenAdmin), identity{Username: "ann", Kind: identityGitHub})
+	minted, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "panels", Tenants: []string{"acme/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := parseToken(minted.Token, apiTokenTestSecret)
+	if err := revoked.RevokeSubject("panels", time.Unix(tok.IssuedAt, 0)); err != nil {
+		t.Fatal(err)
+	}
+	listed := revoked.listMinted()
+	if !revoked.revoked(tok) || len(listed) != 1 || !listed[0].Revoked {
+		t.Errorf("revoked by its label: accepted %v, listed %+v", !revoked.revoked(tok), listed)
+	}
+	archive.Close()
+	if _, err := b.MintAPIToken(admin, mcptools.APITokenInput{Name: "unsaved", Tenants: []string{"acme/*"}}); err == nil {
+		t.Error("a token that could not be stored was handed out")
+	}
+	if n := len(revoked.listMinted()); n != 1 {
+		t.Errorf("%d tokens listed after a failed store, want 1", n)
 	}
 }
