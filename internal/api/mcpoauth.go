@@ -73,20 +73,16 @@ const (
 	mcpRecheckAfter = 24 * time.Hour
 
 	// Bounds on what unauthenticated callers can make this server keep.
-	maxMCPClients       = 1000
-	maxMCPCodes         = 1000
+	maxMCPClients = 1000
+	maxMCPCodes   = 1000
+	// maxMCPCodesPerUser bounds the codes one person has waiting, so nobody holds up everybody else's sign-in.
+	maxMCPCodesPerUser  = 10
 	maxMCPGrantsPerUser = 20
 	maxMCPRedirectURIs  = 10
 	maxMCPRedirectBytes = 512
 	maxMCPClientName    = 100
 	maxMCPStateBytes    = 4096
 	maxMCPBodyBytes     = 16 << 10
-	// mcpRateBurst registrations per mcpRateWindow from one source. Only registration is bounded this way: it is
-	// the one public call that keeps something, and a bound on the others would let one caller who shares an address
-	// with everyone (a gateway not named by --trusted-proxies) stop every sign-in and refresh.
-	mcpRateBurst  = 30
-	mcpRateWindow = time.Minute
-	maxMCPSources = 10000
 
 	protectedResource  = "/.well-known/oauth-protected-resource"
 	authServerMetadata = "/.well-known/oauth-authorization-server"
@@ -141,11 +137,6 @@ type mcpCode struct {
 	expires     time.Time
 }
 
-type mcpRate struct {
-	from time.Time
-	n    int
-}
-
 // mcpAuthorizer is the authorization server. A nil one means MCP sign-in is off.
 type mcpAuthorizer struct {
 	publicURL     string
@@ -155,20 +146,18 @@ type mcpAuthorizer struct {
 	exactRedirect map[string]bool
 	revoked       *revocations
 	roles         *RoleStore
-	proxies       *trustedProxies
 	archive       *SQLiteStore
 	now           func() time.Time
 
 	mu      sync.Mutex
 	clients map[string]mcpClient
 	codes   map[string]mcpCode
-	rates   map[string]*mcpRate
 	grants  map[string]*mcpGrant
 }
 
 // newMCPAuthorizer builds the authorization server, or nil when there is nothing to sign in with: no GitHub sign-in,
 // no roles, or the operator turned it off.
-func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocations, proxies *trustedProxies, archive *SQLiteStore) (*mcpAuthorizer, error) {
+func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocations, archive *SQLiteStore) (*mcpAuthorizer, error) {
 	if cfg == nil || cfg.NoMCPSignIn || roles == nil || cfg.PublicURL == "" || cfg.SessionSecret == "" {
 		return nil, nil
 	}
@@ -178,8 +167,8 @@ func newMCPAuthorizer(cfg *GitHubOAuthConfig, roles *RoleStore, revoked *revocat
 	}
 	a := &mcpAuthorizer{
 		publicURL: cfg.PublicURL, org: cfg.Org, secret: cfg.SessionSecret, signInTTL: ttl, exactRedirect: map[string]bool{},
-		revoked: revoked, roles: roles, proxies: proxies, archive: archive, now: time.Now,
-		clients: map[string]mcpClient{}, codes: map[string]mcpCode{}, rates: map[string]*mcpRate{}, grants: map[string]*mcpGrant{},
+		revoked: revoked, roles: roles, archive: archive, now: time.Now,
+		clients: map[string]mcpClient{}, codes: map[string]mcpCode{}, grants: map[string]*mcpGrant{},
 	}
 	for _, u := range cfg.MCPRedirectURIs {
 		if u = strings.TrimSpace(u); u == "" {
@@ -254,7 +243,11 @@ func (a *mcpAuthorizer) register(mux *http.ServeMux) {
 	for _, p := range []string{authServerMetadata, authServerMetadata + mcpPath} {
 		mux.HandleFunc(p, a.serverMetadata)
 	}
-	mux.HandleFunc("/register", a.limited(a.handleRegister))
+	// Registration is not limited per caller: behind a gateway every caller shares one address, so a limit would let
+	// one of them stop every first sign-in. What it keeps is bounded (maxMCPClients, the oldest go first), and a
+	// client that was pushed out is still accepted at the addresses registration allows; the consent page then names
+	// it as unregistered.
+	mux.HandleFunc("/register", a.handleRegister)
 	mux.HandleFunc("/authorize", a.handleAuthorize)
 	mux.HandleFunc("/token", a.handleToken)
 }
@@ -313,39 +306,6 @@ func (a *mcpAuthorizer) identify(token string) (identity, bool) {
 		Username: g.Username, Kind: identityMCPOAuth, TokenID: g.ID, Expiry: g.AccessExpires,
 		Teams: g.Teams, TeamsKnown: g.TeamsKnown, Scope: g.Scope,
 	}, true
-}
-
-// limited bounds how often one source may call a public endpoint.
-func (a *mcpAuthorizer) limited(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		key := r.URL.Path + " " + a.proxies.source(r)
-		now := a.now()
-		a.mu.Lock()
-		if len(a.rates) >= maxMCPSources {
-			for k, v := range a.rates {
-				if now.Sub(v.from) >= mcpRateWindow {
-					delete(a.rates, k)
-				}
-			}
-			if len(a.rates) >= maxMCPSources {
-				a.rates = map[string]*mcpRate{}
-			}
-		}
-		rate := a.rates[key]
-		if rate == nil || now.Sub(rate.from) >= mcpRateWindow {
-			rate = &mcpRate{from: now}
-			a.rates[key] = rate
-		}
-		rate.n++
-		over := rate.n > mcpRateBurst
-		a.mu.Unlock()
-		if over {
-			w.Header().Set("Retry-After", strconv.Itoa(int(mcpRateWindow.Seconds())))
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
-			return
-		}
-		next(w, r)
-	}
 }
 
 // ─── discovery ─────────────────────────────────────────────────────────────
@@ -673,6 +633,17 @@ func (a *mcpAuthorizer) handleAuthorize(w http.ResponseWriter, r *http.Request) 
 		if now.After(c.expires) {
 			delete(a.codes, k)
 		}
+	}
+	mine := 0
+	for _, c := range a.codes {
+		if strings.EqualFold(c.grant.Username, session.Username) {
+			mine++
+		}
+	}
+	if mine >= maxMCPCodesPerUser {
+		a.mu.Unlock()
+		http.Error(w, "you have too many sign-ins in progress; finish one or wait two minutes", http.StatusTooManyRequests)
+		return
 	}
 	if len(a.codes) >= maxMCPCodes {
 		a.mu.Unlock()

@@ -20,6 +20,7 @@ import type {
   MintTokenRequest,
   MintApiTokenRequest,
   MintedApiToken,
+  ListedApiToken,
   OnlineJobs,
   UsageSeries,
   ActivitySubject,
@@ -682,6 +683,23 @@ export async function mintApiToken(req: MintApiTokenRequest): Promise<MintedApiT
   });
   if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to mint the API token'));
   return unwrap<MintedApiToken>(response);
+}
+
+/** The unexpired API tokens admins minted, newest first, with who minted each and whether it is revoked. */
+export async function listApiTokens(): Promise<ListedApiToken[]> {
+  const response = await fetch(config.api.endpoints.adminApiTokens);
+  if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to load the API tokens'));
+  return unwrap<ListedApiToken[]>(response);
+}
+
+/** Cuts off one API token by its id: what uses it is refused at once. */
+export async function revokeApiToken(id: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/admin/revocations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tokenId: id }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to revoke the API token'));
 }
 
 export async function revokeSenderToken(sender: string, tokenId: string): Promise<void> {

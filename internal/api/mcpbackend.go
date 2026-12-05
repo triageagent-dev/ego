@@ -362,6 +362,9 @@ func (b *mcpBackend) MintAPIToken(ctx context.Context, in mcptools.APITokenInput
 	if err != nil {
 		return nil, err
 	}
+	if err := keepMinted(ctx, b.revoked, out); err != nil {
+		return nil, fmt.Errorf("failed to list the token, so it is not handed out: %w", err)
+	}
 	auditLog(ctx, "apitoken.mint", "name", out.Name, "role", string(out.Role),
 		"tenants", strings.Join(out.Tenants, ","), "tokenId", out.ID, "expiresAt", out.ExpiresAt, "via", "mcp")
 	return &mcptools.APIToken{Token: out.Token, ID: out.ID, Name: out.Name, Role: string(out.Role),
@@ -391,7 +394,25 @@ func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[st
 		return nil, fmt.Errorf("failed to record the revocation: %w", err)
 	}
 	auditLog(ctx, "revocation.add", "tokenId", tokenID, "via", "mcp")
-	return map[string]bool{"revoked": true}, nil
+	// listed false: ego has no record of minting it (minted before the list was kept, on the command line, or the
+	// id is mistyped). The id is revoked all the same.
+	return map[string]bool{"revoked": true, "listed": b.revoked.isMinted(tokenID)}, nil
+}
+
+func (b *mcpBackend) ListAPITokens(ctx context.Context) ([]mcptools.MintedAPIToken, error) {
+	if !roleInfoOrOpen(ctx).IsAdmin {
+		return nil, errors.New("admin role required")
+	}
+	if b.revoked == nil {
+		return nil, errors.New("API tokens require --session-secret to be enabled")
+	}
+	out := []mcptools.MintedAPIToken{}
+	for _, m := range b.revoked.listMinted() {
+		out = append(out, mcptools.MintedAPIToken{ID: m.ID, Name: m.Name, Role: string(m.Role), Tenants: m.Tenants, Minter: m.Minter,
+			IssuedAt: time.Unix(m.IssuedAt, 0).UTC().Format(time.RFC3339), ExpiresAt: time.Unix(m.ExpiresAt, 0).UTC().Format(time.RFC3339),
+			Revoked: m.Revoked})
+	}
+	return out, nil
 }
 
 func (b *mcpBackend) EgoScore(ctx context.Context, q mcptools.ActivityQuery) ([]mcptools.TurnScore, error) {

@@ -80,6 +80,10 @@ func (b *toolBackend) RevokeAPIToken(context.Context, string) (map[string]bool, 
 	return map[string]bool{"revoked": true}, nil
 }
 
+func (b *toolBackend) ListAPITokens(context.Context) ([]MintedAPIToken, error) {
+	return []MintedAPIToken{}, nil
+}
+
 func allTools(b Backend) map[string]server.ServerTool {
 	out := map[string]server.ServerTool{}
 	// evaluate_traces is added by ego mcp, which reads local files; any handler stands in for it here.
@@ -140,6 +144,7 @@ func TestToolsDeclareTheirBehaviour(t *testing.T) {
 		"get_findings":        reads,
 		"list_corrections":    reads,
 		"list_role_bindings":  reads,
+		"list_api_tokens":     reads,
 		"register_correction": {false, false, false, false},
 		"label_session":       {false, false, false, false},
 		"set_role_binding":    {false, true, true, false},

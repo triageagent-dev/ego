@@ -97,6 +97,10 @@ func (p Profile) Key() string {
 type Budget struct {
 	JudgeTokensPerDay int64 `json:"judgeTokensPerDay"`
 	JevCallsPerDay    int64 `json:"jevCallsPerDay"`
+	// SenderShare is the most of each daily cap the sessions of one sender may use, 0 to 1. 0 (the default) is
+	// automatic: all of it while one sender has sent in the last week, half once several have, so no sender can
+	// starve the others. 1 turns the share off.
+	SenderShare float64 `json:"senderShare,omitempty"`
 }
 
 // Sampling sets the per-(tenant, kind) rates and the dedup window.
@@ -337,6 +341,9 @@ func (c *Config) fillDefaults() {
 }
 
 func (c *Config) validate() error {
+	if c.Budget.SenderShare < 0 || c.Budget.SenderShare > 1 {
+		return fmt.Errorf("budget.senderShare must be between 0 and 1, got %v", c.Budget.SenderShare)
+	}
 	if c.Budget.JudgeTokensPerDay < 0 || c.Budget.JevCallsPerDay < 0 {
 		return fmt.Errorf("online config: budget caps must not be negative")
 	}

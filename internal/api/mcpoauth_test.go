@@ -55,7 +55,7 @@ func newSignInServer(t *testing.T, bindings ...RoleBinding) *signInServer {
 	t.Cleanup(s.srv.Close)
 	s.cfg = &GitHubOAuthConfig{ClientID: "gh", ClientSecret: "ghs", Org: "acme", SessionSecret: signInSecret, PublicURL: s.srv.URL,
 		MCPRedirectURIs: []string{hostedRedirect}}
-	if s.az, err = newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, archive); err != nil {
+	if s.az, err = newMCPAuthorizer(s.cfg, s.roles, s.revoked, archive); err != nil {
 		t.Fatal(err)
 	}
 	s.az.now = func() time.Time { return s.now }
@@ -305,7 +305,7 @@ func TestMCPSignInEndToEnd(t *testing.T) {
 func TestMCPSignInSurvivesARestartAndKeepsNoToken(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	in := s.signInAs("bob")
-	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
+	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, s.archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestMCPSignInRedirects(t *testing.T) {
 	// Without settings no hosted app may sign in: the code lists none.
 	cfg := *s.cfg
 	cfg.MCPRedirectURIs = nil
-	bare, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, nil)
+	bare, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +466,6 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 		if r := s.token(f); r.status != 400 {
 			t.Errorf("%s = %d %s", name, r.status, r.body)
 		}
-		s.az.rates = map[string]*mcpRate{}
 	}
 	// A client may leave client_id out of the exchange, as Triage lets it.
 	c, client := code()
@@ -489,14 +488,37 @@ func TestMCPSignInCodeIsSingleUseAndBound(t *testing.T) {
 	}
 }
 
-func TestMCPSignInRateLimit(t *testing.T) {
-	s := newSignInServer(t)
-	last := 0
-	for i := 0; i <= mcpRateBurst; i++ {
-		last = s.do("POST", "/register", `{}`, nil).status
+// One person, or one caller behind the gateway everybody shares, cannot hold up the others' sign-in: codes are
+// bounded per person, and a flood of registrations only pushes old clients out, which are still let in.
+func TestMCPSignInCannotBeHeldUpByOneCaller(t *testing.T) {
+	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "vic", Role: RoleViewer})
+	client := s.registerClient(testRedirect)
+	vic := s.session("vic")
+	taken := 0
+	for i := 0; i < maxMCPCodesPerUser+5; i++ {
+		if r := s.approve(vic, client, testRedirect, ""); r.status == 302 {
+			taken++
+		} else if r.status != 429 {
+			t.Fatalf("code %d = %d %s", i, r.status, r.body)
+		}
 	}
-	if last != 429 {
-		t.Errorf("after %d calls = %d", mcpRateBurst+1, last)
+	if taken != maxMCPCodesPerUser {
+		t.Errorf("one person took %d codes, want %d", taken, maxMCPCodesPerUser)
+	}
+	if code := s.codeFor(s.session("ann"), client); code == "" {
+		t.Error("another person could not sign in")
+	}
+	for i := 0; i < maxMCPClients+50; i++ {
+		if r := s.do("POST", "/register", `{"client_name":"flood","redirect_uris":["http://localhost:1/cb"]}`, nil); r.status != 201 {
+			t.Fatalf("registration %d = %d", i, r.status)
+		}
+	}
+	if len(s.az.clients) > maxMCPClients {
+		t.Errorf("%d clients kept", len(s.az.clients))
+	}
+	// The first client was pushed out by the flood and still signs in.
+	if code := s.codeFor(s.session("ann"), client); code == "" {
+		t.Error("a pushed-out client could not sign in")
 	}
 }
 
@@ -507,12 +529,12 @@ func TestMCPSignInOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, c := range map[string]*GitHubOAuthConfig{"turned off": cfg, "no GitHub sign-in": nil} {
-		if az, err := newMCPAuthorizer(c, roles, nil, nil, nil); az != nil || err != nil {
+		if az, err := newMCPAuthorizer(c, roles, nil, nil); az != nil || err != nil {
 			t.Errorf("%s = %v, %v", name, az, err)
 		}
 	}
 	bad := &GitHubOAuthConfig{SessionSecret: signInSecret, PublicURL: "https://ego.example", MCPRedirectURIs: []string{"http://example.com/cb"}}
-	if _, err := newMCPAuthorizer(bad, roles, nil, nil, nil); err == nil {
+	if _, err := newMCPAuthorizer(bad, roles, nil, nil); err == nil {
 		t.Error("a callback that is not https was accepted")
 	}
 }
@@ -615,7 +637,7 @@ func TestMCPSignInKeepsUpWithTeams(t *testing.T) {
 	if s.adminTool(access) {
 		t.Error("the old team membership came back")
 	}
-	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, nil, s.archive)
+	again, err := newMCPAuthorizer(s.cfg, s.roles, s.revoked, s.archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +654,7 @@ func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 	reload := func(change func(*GitHubOAuthConfig)) *mcpAuthorizer {
 		cfg := *s.cfg
 		change(&cfg)
-		az, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, nil, s.archive)
+		az, err := newMCPAuthorizer(&cfg, s.roles, s.revoked, s.archive)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -665,7 +687,7 @@ func TestMCPSignInEndsWithTheSettingsItWasMadeUnder(t *testing.T) {
 func TestMCPSignInCannotBeFloodedShut(t *testing.T) {
 	s := newSignInServer(t, RoleBinding{SubjectType: "user", Subject: "bob", Role: RoleMember})
 	in := s.signInAs("bob")
-	for i := 0; i < 3*mcpRateBurst; i++ {
+	for i := 0; i < 90; i++ {
 		s.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"egor_junk"}})
 		s.do("GET", "/authorize?junk=1", "", nil)
 		s.do("POST", "/register", `{}`, nil)

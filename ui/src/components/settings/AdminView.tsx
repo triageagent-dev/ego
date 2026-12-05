@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { css } from '@emotion/react';
 import { Button, Checkbox, Input, Modal, Popconfirm, Select, Table, Tabs } from 'antd';
 import { Check, Copy } from 'lucide-react';
-import { createSender, deleteSender, getAdminOverview, mintApiToken, mintSenderToken, revokeSenderToken } from '../../api/client';
-import type { AdminOverview, AdminSender, AdminTenant } from '../../lib/types';
+import { createSender, deleteSender, getAdminOverview, listApiTokens, mintApiToken, mintSenderToken, revokeApiToken, revokeSenderToken } from '../../api/client';
+import type { AdminOverview, AdminSender, AdminTenant, ListedApiToken } from '../../lib/types';
 import { PageTitle } from '../shell/PageTitle';
 import { RANGES, storedHours, storeHours, TenantTrends } from './TenantTrends';
 import { pageStyle, subtitleStyle, titleStyle } from '../ui/page';
@@ -30,7 +30,7 @@ const day = (iso: string) => iso.slice(0, 10);
 /** What a mint leaves on screen: an ingest token (a sender) or an API token (a name, a role and its tenants). */
 type Minted =
   | { kind: 'ingest'; sender: string; tenant?: string; token: string }
-  | { kind: 'api'; name: string; role: string; tenants: string[]; expiresAt: string; token: string };
+  | { kind: 'api'; id: string; name: string; role: string; tenants: string[]; expiresAt: string; token: string };
 
 /** The token is on screen once; ego keeps only its hash (an API token it does not keep at all). */
 const MintedToken: React.FC<{ minted: Minted | null; onClose: () => void }> = ({ minted, onClose }) => {
@@ -43,6 +43,9 @@ const MintedToken: React.FC<{ minted: Minted | null; onClose: () => void }> = ({
             <>
               <p css={hintStyle}>
                 <b>{minted.name}</b>: {minted.role}, reads {minted.tenants.join(', ')} over the REST API as a bearer token, until {day(minted.expiresAt)}.
+              </p>
+              <p css={hintStyle}>
+                Its id is <code css={monoStyle}>{minted.id}</code>: it is listed under API tokens below, where it can be revoked.
               </p>
               <p css={errorStyle}>It cannot be shown again. Copy it into a secret store now, never into a chat or a log. Closing this window removes it from the screen.</p>
             </>
@@ -246,7 +249,7 @@ const NewApiToken: React.FC<{ onDone: (m: Minted) => void; onCancel: () => void 
     setError('');
     try {
       const out = await mintApiToken({ name: name.trim(), role, tenants: list, ttlDays });
-      onDone({ kind: 'api', name: out.name, role: out.role, tenants: out.tenants, expiresAt: out.expiresAt, token: out.token });
+      onDone({ kind: 'api', id: out.id, name: out.name, role: out.role, tenants: out.tenants, expiresAt: out.expiresAt, token: out.token });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -289,12 +292,80 @@ const NewApiToken: React.FC<{ onDone: (m: Minted) => void; onCancel: () => void 
   );
 };
 
+/** The API tokens admins minted: who minted each, what it reads, and Revoke. A token minted on the command line is not here. */
+const ApiTokens: React.FC<{ onError: (e: string) => void }> = ({ onError }) => {
+  const [rows, setRows] = useState<ListedApiToken[] | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setRows(await listApiTokens());
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    }
+  }, [onError]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const date = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
+  return (
+    <section css={senderStyle}>
+      <header css={senderHeadStyle}>
+        <span>API tokens</span>
+        <span css={noteStyle}>minted here or over MCP; revoking a person also revokes the tokens they minted</span>
+      </header>
+      {rows === null ? null : rows.length === 0 ? (
+        <div css={noteStyle}>No API token.</div>
+      ) : (
+        <Table
+          size="small"
+          rowKey="id"
+          pagination={false}
+          showHeader={false}
+          dataSource={rows}
+          columns={[
+            { render: (_, t) => <span>{t.name}</span> },
+            { render: (_, t) => <span css={monoStyle}>{t.id}</span> },
+            { render: (_, t) => <span css={monoStyle}>{`${t.role}: ${t.tenants.join(', ')}`}</span> },
+            { render: (_, t) => <span css={noteStyle}>{`by ${t.minter || 'unknown'}, ${date(t.issuedAt)} to ${date(t.expiresAt)}`}</span> },
+            {
+              align: 'right',
+              render: (_, t) =>
+                t.revoked ? (
+                  <span css={noteStyle}>revoked</span>
+                ) : (
+                  <Popconfirm
+                    title="Revoke this API token?"
+                    description="What uses it is refused at once."
+                    okText="Revoke"
+                    okButtonProps={{ danger: true }}
+                    onConfirm={async () => {
+                      try {
+                        await revokeApiToken(t.id);
+                        await load();
+                      } catch (e) {
+                        onError(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  >
+                    <Button size="small" type="link" danger>
+                      Revoke
+                    </Button>
+                  </Popconfirm>
+                ),
+            },
+          ]}
+        />
+      )}
+    </section>
+  );
+};
+
 const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, reload }) => {
   const [newKeyFor, setNewKeyFor] = useState<string | null>(null);
   const [newApiToken, setNewApiToken] = useState(false);
   const [minted, setMinted] = useState<Minted | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
+  const [apiTokensShown, setApiTokensShown] = useState(0);
 
   const run = async (action: () => Promise<void>) => {
     setError('');
@@ -377,12 +448,14 @@ const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, 
           }}
         />
       )}
+      <ApiTokens key={apiTokensShown} onError={setError} />
       {newApiToken && (
         <NewApiToken
           onCancel={() => setNewApiToken(false)}
           onDone={(m) => {
             setNewApiToken(false);
             setMinted(m);
+            setApiTokensShown((n) => n + 1);
           }}
         />
       )}

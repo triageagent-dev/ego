@@ -385,6 +385,18 @@ type APIToken struct {
 	ExpiresAt string   `json:"expires_at"`
 }
 
+// MintedAPIToken is one entry of list_api_tokens: an API token an admin minted over REST or MCP, never the token.
+type MintedAPIToken struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Role      string   `json:"role"`
+	Tenants   []string `json:"tenants"`
+	Minter    string   `json:"minter,omitempty"`
+	IssuedAt  string   `json:"issued_at"`
+	ExpiresAt string   `json:"expires_at"`
+	Revoked   bool     `json:"revoked"`
+}
+
 // Quality is the result of get_quality: how the caller's tenants are doing over the last Hours.
 type Quality struct {
 	Hours int    `json:"hours"`

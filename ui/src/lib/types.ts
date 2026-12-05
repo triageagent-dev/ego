@@ -1123,6 +1123,18 @@ export interface MintedApiToken {
   expiresAt: string;
 }
 
+/** One API token an admin minted (GET /api/admin/api-tokens): never the token itself. Times are unix seconds. */
+export interface ListedApiToken {
+  id: string;
+  name: string;
+  role: string;
+  tenants: string[];
+  minter?: string;
+  issuedAt: number;
+  expiresAt: number;
+  revoked: boolean;
+}
+
 export interface MintTokenRequest {
   label?: string;
   tenant?: string;

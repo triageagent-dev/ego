@@ -321,7 +321,7 @@ func TestAnchorRescoringSkipsWhenTheBudgetIsSpent(t *testing.T) {
 	e, fake, _, now := anchorEngine(t, 3)
 	fake.reply = judgeSaysNo
 	at := now.Add(time.Hour)
-	e.budget.Restore(online.Cost{JudgeTokens: 1_000_000}, at)
+	e.budget.Restore(online.Cost{JudgeTokens: 1_000_000}, nil, nil, at)
 	e.recalibrate(context.Background(), at)
 	if fake.calls != 3 || e.status().Labels.Skipped.Budget != 1 {
 		t.Fatalf("calls = %d, skipped = %+v: the pass spent past the cap", fake.calls-3, e.status().Labels.Skipped)
@@ -330,7 +330,7 @@ func TestAnchorRescoringSkipsWhenTheBudgetIsSpent(t *testing.T) {
 		t.Errorf("drift reported without a re-score: %+v", d)
 	}
 	// Not marked done: it is retried on the next tick once there is budget.
-	e.budget.Restore(online.Cost{}, at)
+	e.budget.Restore(online.Cost{}, nil, nil, at)
 	e.recalibrate(context.Background(), at.Add(10*time.Minute))
 	if fake.calls != 6 {
 		t.Errorf("the retry made %d calls, want 3", fake.calls-3)
