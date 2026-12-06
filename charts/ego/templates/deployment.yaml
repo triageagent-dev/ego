@@ -257,9 +257,11 @@ spec:
             {{- end }}
             # Secrets are files, never environment variables or flag values.
             {{- if .Values.secretManager.enabled }}
+            {{- if include "ego.smFiles" . }}
             - name: secret-manager
               mountPath: /var/run/secrets/ego/sm
               readOnly: true
+            {{- end }}
             {{- else }}
             {{- if .Values.otlpAuth.enabled }}
             - name: otlp-token
@@ -331,12 +333,14 @@ spec:
         {{- end }}
         {{- end }}
         {{- if .Values.secretManager.enabled }}
+        {{- if include "ego.smFiles" . }}
         - name: secret-manager
           csi:
             driver: secrets-store-gke.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "ego.name" . }}-secrets
+        {{- end }}
         {{- else }}
         {{- if .Values.otlpAuth.enabled }}
         - name: otlp-token

@@ -757,9 +757,17 @@ func (a *mcpAuthorizer) mac(parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// pkceMatches checks an S256 code_verifier against the stored challenge. RFC 7636 4.1: a verifier is
+// 43 to 128 characters from [A-Za-z0-9-._~]; anything else is refused before hashing.
 func pkceMatches(verifier, challenge string) bool {
-	if verifier == "" || len(verifier) > 128 {
+	if len(verifier) < 43 || len(verifier) > 128 {
 		return false
+	}
+	for i := 0; i < len(verifier); i++ {
+		c := verifier[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~') {
+			return false
+		}
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	return subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) == 1
