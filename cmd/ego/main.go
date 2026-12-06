@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -233,7 +232,7 @@ func splitPositional(args []string, flagsWithValue map[string]bool) (positional,
 func runCmd(args []string) error {
 	traceFiles, flagArgs := splitPositional(args, runFlagsWithValue)
 
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newFlagSet("run")
 	evalSetPath := fs.String("eval-set", "", "golden eval set JSON path")
 	var metrics metricFlags
 	fs.Var(&metrics, "m", "metric to run (repeatable)")
@@ -420,7 +419,7 @@ func printTextReport(reports []traceReport) {
 }
 
 func serveCmd(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs := newFlagSet("serve")
 	addr := fs.String("addr", "127.0.0.1:8001", "listen address for the REST API and UI (behind auth when --session-secret is set)")
 	otlpAddr := fs.String("otlp-addr", "127.0.0.1:4318", "listen address for the OTLP/HTTP trace receiver (never gated)")
 	otlpGRPCAddr := fs.String("otlp-grpc-addr", "127.0.0.1:4317", "listen address for the OTLP/gRPC trace receiver (never gated)")

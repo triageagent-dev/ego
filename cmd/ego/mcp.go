@@ -11,7 +11,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -35,7 +34,7 @@ import (
 const defaultMCPServerURL = "http://localhost:8001"
 
 func mcpCmd(args []string) error {
-	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	fs := newFlagSet("mcp")
 	serverURL := fs.String("server-url", env("SERVER_URL"),
 		"ego server URL for every tool except evaluate_traces (default: http://localhost:8001); falls back to EGO_SERVER_URL")
 	sessionToken := fs.String("session-token", env("SESSION_TOKEN"),
