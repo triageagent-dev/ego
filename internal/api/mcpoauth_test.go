@@ -940,3 +940,21 @@ func TestMCPSignInEdges(t *testing.T) {
 		t.Errorf("sign-in off = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPKCEVerifierLength(t *testing.T) {
+	for name, tc := range map[string]struct {
+		verifier string
+		ok       bool
+	}{
+		"42 chars":       {strings.Repeat("a", 42), false},
+		"43 chars":       {strings.Repeat("a", 43), true},
+		"128 chars":      {strings.Repeat("a", 128), true},
+		"129 chars":      {strings.Repeat("a", 129), false},
+		"bad character":  {strings.Repeat("a", 42) + "+", false},
+		"all unreserved": {"AZaz09-._~" + strings.Repeat("b", 33), true},
+	} {
+		if got := pkceMatches(tc.verifier, challengeOf(tc.verifier)); got != tc.ok {
+			t.Errorf("%s: pkceMatches = %v, want %v", name, got, tc.ok)
+		}
+	}
+}

@@ -20,3 +20,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 {{- $cfg | toJson -}}
 {{- end }}
+
+{{/* ego.smFiles is "true" when Secret Manager has at least one file to mount, else empty. */}}
+{{- define "ego.smFiles" -}}
+{{- $s := .Values.secretManager.secrets -}}
+{{- if and .Values.secretManager.enabled (or $s.otlpToken .Values.auth.enabled $s.discordWebhook $s.jevKey) }}true{{ end -}}
+{{- end }}
