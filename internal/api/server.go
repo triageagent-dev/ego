@@ -100,6 +100,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		defer store.Close()
 	} else {
 		store = NewSessionStore(hub)
+		store.contentLimits = otlp.ContentLimits{Text: limits.ContentMaxChars, Instructions: limits.InstructionsMaxChars}
 	}
 
 	// Online evaluation (docs/online-evaluation.md) needs the archive: it

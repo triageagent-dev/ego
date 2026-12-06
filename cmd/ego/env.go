@@ -44,6 +44,14 @@ func envBool(key string) bool {
 	return err == nil && v
 }
 
+// envBoolOrDefault reads a boolean env var, falling back to def when it is unset or unparsable.
+func envBoolOrDefault(key string, def bool) bool {
+	if v, err := strconv.ParseBool(env(key)); err == nil {
+		return v
+	}
+	return def
+}
+
 // checkExposure refuses to serve without a login on addresses other hosts can reach. Without a session secret
 // every caller is an admin who can spend judge budget and change roles, so that has to be asked for (--no-auth),
 // not arrive by leaving a setting out; an empty secret from a Secret key that was never filled in lands here too.

@@ -542,7 +542,9 @@ type SessionStore struct {
 	usageRetention time.Duration
 	// usageTenantAttr is SessionLimits.UsageTenantAttr.
 	usageTenantAttr string
-	lastUsagePrune  time.Time
+	// contentLimits bound the text kept of each span received (otlp.ClipContent).
+	contentLimits  otlp.ContentLimits
+	lastUsagePrune time.Time
 
 	// maxMemory caps the completed sessions held in memory (0 = no cap); active sessions always stay. Older
 	// completed sessions are evicted once durably archived and read back on demand (lookupLocked).
@@ -554,6 +556,9 @@ type SessionStore struct {
 	maxMemoryBytes   int64
 	lastMemoryLog    time.Time
 	sessionRetention time.Duration
+	// sampledRetention keeps a session the online evaluation scored this long instead (no longer than
+	// sessionRetention when it is shorter).
+	sampledRetention time.Duration
 	lastSessionPrune time.Time
 
 	// onComplete, when set, is called with a segment's ID once it is closed for good (not when it merely goes quiet),
@@ -630,7 +635,16 @@ const (
 	DefaultSessionMemory = 200
 	// DefaultSessionMemoryMB is the estimated megabytes of completed sessions kept in memory.
 	DefaultSessionMemoryMB  = 256
-	DefaultSessionRetention = 30 * 24 * time.Hour
+	DefaultSessionRetention = 7 * 24 * time.Hour
+	// DefaultSampledRetention keeps the sessions the online evaluation scored, the samples a look at a score or a
+	// finding needs, after the rest are gone.
+	DefaultSampledRetention = 30 * 24 * time.Hour
+	// DefaultContentMaxChars is the most characters kept of one text in a span received: a message, a tool's
+	// arguments or result.
+	DefaultContentMaxChars = 16384
+	// DefaultInstructionsMaxChars is the most characters kept of a model's instructions and tool definitions, which
+	// every model call of a session repeats.
+	DefaultInstructionsMaxChars = 2048
 )
 
 // SessionLimits bounds the session store: how many completed sessions stay
@@ -640,6 +654,9 @@ type SessionLimits struct {
 	// MemoryMB caps the estimated megabytes of completed sessions kept in memory; 0 means no cap.
 	MemoryMB  int
 	Retention time.Duration
+	// SampledRetention keeps a session the online evaluation scored this long; at or under Retention it changes
+	// nothing.
+	SampledRetention time.Duration
 	// ArchiveAlertPercent is the free space, in percent of the archive's volume, below which ego warns that the
 	// volume is running out; 0 means DefaultArchiveAlertPercent.
 	ArchiveAlertPercent float64
@@ -656,6 +673,10 @@ type SessionLimits struct {
 	SegmentIdle     time.Duration
 	SegmentMaxSpans int
 	SegmentMaxAge   time.Duration
+	// ContentMaxChars and InstructionsMaxChars bound the text kept of each span received (otlp.ContentLimits);
+	// 0 keeps it whole.
+	ContentMaxChars      int
+	InstructionsMaxChars int
 }
 
 func NewSessionStore(hub *sseHub) *SessionStore {
@@ -676,6 +697,7 @@ func NewSessionStore(hub *sseHub) *SessionStore {
 		segMaxAge:        DefaultSegmentMaxAge,
 		now:              time.Now,
 		usageTenantAttr:  DefaultTenantAttr,
+		contentLimits:    otlp.ContentLimits{Text: DefaultContentMaxChars, Instructions: DefaultInstructionsMaxChars},
 	}
 }
 
@@ -705,6 +727,8 @@ func NewSessionStoreWithArchive(hub *sseHub, store *SQLiteStore, limits SessionL
 	s.maxMemory = limits.Memory
 	s.maxMemoryBytes = int64(limits.MemoryMB) << 20
 	s.sessionRetention = limits.Retention
+	s.sampledRetention = limits.SampledRetention
+	s.contentLimits = otlp.ContentLimits{Text: limits.ContentMaxChars, Instructions: limits.InstructionsMaxChars}
 	if limits.UsageTenantAttr != "" {
 		s.usageTenantAttr = limits.UsageTenantAttr
 	}
@@ -1220,6 +1244,11 @@ func sessionAge(sess *Session) time.Time {
 	return sess.StartedAt
 }
 
+// keptSampledFor is how long a scored session is kept.
+func (s *SessionStore) keptSampledFor() time.Duration {
+	return max(s.sampledRetention, s.sessionRetention)
+}
+
 // pruneSessions deletes archived sessions older than sessionRetention, at
 // most once a day, drops them from memory too, and compacts the file when
 // anything was deleted.
@@ -1241,24 +1270,31 @@ func (s *SessionStore) pruneSessions() {
 		return
 	}
 	cutoff := time.Now().Add(-s.sessionRetention)
-	n, err := s.store.PruneSessions(cutoff)
+	sampledCutoff := cutoff
+	if s.sampledRetention > s.sessionRetention {
+		sampledCutoff = time.Now().Add(-s.sampledRetention)
+	}
+	ids, err := s.store.PruneSessions(cutoff, sampledCutoff)
 	if err != nil {
 		logx.Errorf("session archive: prune failed: %v", err)
 		return
 	}
+	n := len(ids)
 	if n == 0 {
 		return
 	}
 	s.mu.Lock()
-	order := s.order[:0]
-	for _, id := range s.order {
-		sess := s.sessions[id]
-		if sess.IsComplete && sessionAge(sess).Before(cutoff) && sess.changeSeq <= s.persistedSeq[id] {
+	for _, id := range ids {
+		if sess, ok := s.sessions[id]; ok && sess.IsComplete && sess.changeSeq <= s.persistedSeq[id] {
 			delete(s.sessions, id)
 			delete(s.persistedSeq, id)
-			continue
 		}
-		order = append(order, id)
+	}
+	order := s.order[:0]
+	for _, id := range s.order {
+		if _, ok := s.sessions[id]; ok {
+			order = append(order, id)
+		}
 	}
 	s.order = order
 	s.mu.Unlock()
@@ -1270,13 +1306,13 @@ func (s *SessionStore) pruneSessions() {
 		logx.Warnf("session archive: reading the free share: %v", err)
 	}
 	if free < compactFreeShare {
-		logx.Infof("session archive: pruned %d session(s) older than %s; %.0f%% of the file is free, not compacted (under %.0f%%)", n, s.sessionRetention, free*100, compactFreeShare*100)
+		logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s); %.0f%% of the file is free, not compacted (under %.0f%%)", n, s.sessionRetention, s.keptSampledFor(), free*100, compactFreeShare*100)
 		return
 	}
 	if err := s.store.Compact(); err != nil {
 		logx.Errorf("session archive: compact failed: %v", err)
 	}
-	logx.Infof("session archive: pruned %d session(s) older than %s and compacted (%.0f%% of the file was free)", n, s.sessionRetention, free*100)
+	logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s) and compacted (%.0f%% of the file was free)", n, s.sessionRetention, s.keptSampledFor(), free*100)
 }
 
 // compactFreeShare is the share of the archive file that must be free before a prune compacts it.
@@ -1430,6 +1466,7 @@ func (s *SessionStore) IngestBound(sender, tenant string, body map[string]any) i
 	}
 	var parsed []parsedResource
 	budget := otlp.NewDecodeBudget() // one for the whole export, however many resources it holds
+	clipBudget := otlp.NewClipBudget()
 	for _, rs := range asSlice(body["resourceSpans"]) {
 		resource := asMap(asMap(rs)["resource"])
 		p := parsedResource{resourceAttrs: otlp.DecodeAttributes(asSlice(resource["attributes"]))}
@@ -1438,6 +1475,14 @@ func (s *SessionStore) IngestBound(sender, tenant string, body map[string]any) i
 		p.evalSetID, _ = p.resourceAttrs[evalSetIDAttr].(string)
 		p.thread, _ = p.resourceAttrs[threadAttr].(string)
 		p.traces = otlp.ParseExportRequestWithBudget(map[string]any{"resourceSpans": []any{rs}}, budget)
+		// A trace of an eval-set run is compared with its references, so it is kept whole.
+		if p.evalSetID == "" {
+			for _, tr := range p.traces {
+				for _, sp := range tr.AllSpans {
+					otlp.ClipContent(sp, s.contentLimits, clipBudget)
+				}
+			}
+		}
 		if sender != "" && tenant != "" {
 			attr := cmp.Or(s.usageTenantAttr, DefaultTenantAttr)
 			for _, tr := range p.traces {

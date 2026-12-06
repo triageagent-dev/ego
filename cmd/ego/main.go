@@ -128,7 +128,7 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 720h] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret secret] [--otlp-token token] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret secret] [--otlp-token token] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret ...]
   ego mcp [--server-url http://localhost:8001] [--session-token ...] [--trace-dir dir] [--admin-tools]
@@ -455,6 +455,16 @@ func serveCmd(args []string) error {
 		"how long a browser session lasts before the user signs in again (5m to 24h); org membership and teams are read at sign-in, so a member removed from the org keeps access until the session ends; falls back to EGO_SESSION_TTL")
 	sessionRetention := fs.Duration("session-retention", envDurationOrDefault("SESSION_RETENTION", api.DefaultSessionRetention),
 		"delete archived sessions not updated for this long, once a day, then compact the file (0 = keep forever); falls back to EGO_SESSION_RETENTION")
+	keepSampled := fs.Bool("keep-sampled", envBoolOrDefault("KEEP_SAMPLED", true),
+		"keep the sessions the online evaluation scored for --sampled-retention after --session-retention removed the rest; false removes every session at --session-retention; falls back to EGO_KEEP_SAMPLED")
+	sampledRetention := fs.Duration("sampled-retention", envDurationOrDefault("SAMPLED_RETENTION", api.DefaultSampledRetention),
+		"keep a session the online evaluation scored this long, after --session-retention removed the rest, so a score or finding can be looked into with its whole session (at or under --session-retention changes nothing); falls back to EGO_SAMPLED_RETENTION")
+	clipContent := fs.Bool("clip-content", envBoolOrDefault("CLIP_CONTENT", true),
+		"cut the long texts of a span received to --content-max-chars and --instructions-max-chars before it is stored; false stores every span whole; falls back to EGO_CLIP_CONTENT")
+	contentMaxChars := fs.Int("content-max-chars", envIntOrDefault("CONTENT_MAX_CHARS", api.DefaultContentMaxChars),
+		"most characters kept of one text in a span received (a message, a tool's arguments or result); the rest is cut at ingest and never stored (0 = keep whole); falls back to EGO_CONTENT_MAX_CHARS")
+	instructionsMaxChars := fs.Int("instructions-max-chars", envIntOrDefault("INSTRUCTIONS_MAX_CHARS", api.DefaultInstructionsMaxChars),
+		"most characters kept of a model's instructions (system message) and tool definitions in a span received, which every model call repeats (0 = the --content-max-chars limit); falls back to EGO_INSTRUCTIONS_MAX_CHARS")
 	archiveAlertPercent := fs.Float64("archive-alert-percent", envFloatOrDefault("ARCHIVE_ALERT_PERCENT", api.DefaultArchiveAlertPercent),
 		"warn the Discord sinks, /api/health and the UI when the session archive's volume has less than this percent free; set it above the volume's free space to see the warning work; falls back to EGO_ARCHIVE_ALERT_PERCENT")
 	segmentIdle := fs.Duration("segment-idle", envDurationOrDefault("SEGMENT_IDLE", api.DefaultSegmentIdle),
@@ -533,9 +543,16 @@ func serveCmd(args []string) error {
 			adminUsers = append(adminUsers, u)
 		}
 	}
+	if !*keepSampled {
+		*sampledRetention = 0
+	}
+	if !*clipContent {
+		*contentMaxChars, *instructionsMaxChars = 0, 0
+	}
 	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, *sessionSecret, githubOAuth, adminUsers, *defaultRole,
-		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
-			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge}, *onlineConfig, *otlpToken, api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
+		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
+			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
+			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, *otlpToken, api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
 }
 
 // envIntOrDefault reads an integer env var, falling back to def when it is

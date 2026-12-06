@@ -93,6 +93,11 @@ spec:
             - --session-memory={{ .Values.persistence.memorySessions }}
             - --session-memory-mb={{ .Values.persistence.memoryMB }}
             - --session-retention={{ .Values.persistence.retention }}
+            - --keep-sampled={{ .Values.persistence.keepSampled.enabled }}
+            - --sampled-retention={{ .Values.persistence.keepSampled.retention }}
+            - --clip-content={{ .Values.persistence.clipContent.enabled }}
+            - --content-max-chars={{ .Values.persistence.clipContent.maxChars }}
+            - --instructions-max-chars={{ .Values.persistence.clipContent.instructionsMaxChars }}
             - --archive-alert-percent={{ .Values.persistence.alertPercent }}
             {{- with .Values.usageTenantAttr }}
             - --usage-tenant-attr={{ . }}
