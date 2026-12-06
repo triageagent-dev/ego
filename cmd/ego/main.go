@@ -552,6 +552,7 @@ func serveCmd(args []string) error {
 	if err != nil {
 		return fmt.Errorf("github OAuth config: %w", err)
 	}
+	githubOAuth = githubOAuth.WithClientSecretFile(api.NewSecretFile(*githubClientSecretFile, githubClientSecret))
 	if githubOAuth != nil {
 		githubOAuth.AuditLog = *auditLog
 		githubOAuth.NoGitHubTokens = *noGitHubTokens || !*githubTokens
@@ -586,7 +587,7 @@ func serveCmd(args []string) error {
 	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, sessionSecret, githubOAuth, adminUsers, *defaultRole,
 		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
 			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
-			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, otlpToken, api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
+			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, api.NewSecretFile(*otlpTokenFile, otlpToken), api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
 }
 
 // envIntOrDefault reads an integer env var, falling back to def when it is
