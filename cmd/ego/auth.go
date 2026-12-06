@@ -33,23 +33,26 @@ func authMintTokenCmd(args []string) error {
 	role := fs.String("role", "member", "role the token acts with: admin, member or viewer. It is not looked up from role bindings, so a label equal to a GitHub login does not inherit that user's role")
 	tenantsFlag := fs.String("tenants", "", "comma-separated tenants the token is limited to: <sender>/<tenant>, <sender>/* or *; it then sees only their data (empty: every tenant)")
 	delegate := fs.Bool("delegate", false, "mint a delegate token: it opens /mcp only, and every tools/call must name the tenant it acts for in the `tenant` argument, which must be one of --tenants (required, no bare *); a <sender>/= entry in --tenants also lets a call for <a>/<label> read <sender>/<label>, and nothing else of <sender>. For a client that serves many tenants and must not read across them")
-	ttlDays := fs.Int("ttl-days", 90, "token lifetime in days (default 90); machine clients have no login flow to refresh it, so mint a new one before it ends - revoke one with POST /api/admin/revocations (the id is printed on stderr), or rotate --secret/EGO_SESSION_SECRET to invalidate every token and cookie at once")
-	// The environment is read after parsing, not as the flag's default: a default is printed by --help, and this
-	// one is the server's signing secret.
-	secret := fs.String("secret", "", "signing secret; falls back to EGO_SESSION_SECRET so this can run against the same secret the deployed server uses without pasting it into a flag")
+	ttlDays := fs.Int("ttl-days", 90, "token lifetime in days (default 90); machine clients have no login flow to refresh it, so mint a new one before it ends - revoke one with POST /api/admin/revocations (the id is printed on stderr), or rotate the session secret file to invalidate every token and cookie at once")
+	secretFile := fs.String("secret-file", env("SESSION_SECRET_FILE"), "file holding the server's signing secret, the same file the deployed server reads (--session-secret-file); falls back to EGO_SESSION_SECRET_FILE")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := refuseSecretEnv(); err != nil {
 		return err
 	}
 
 	if *name == "" {
 		return fmt.Errorf("--name is required")
 	}
-	if *secret == "" {
-		*secret = env("SESSION_SECRET")
+	secretValue, err := secretFromFile("--secret-file", *secretFile)
+	if err != nil {
+		return err
 	}
-	if *secret == "" {
-		return fmt.Errorf("no signing secret: pass --secret or set EGO_SESSION_SECRET (the same value the running server has)")
+	if secretValue == "" {
+		return fmt.Errorf("no signing secret: pass --secret-file (the file the running server reads)")
 	}
+	secret := &secretValue
 	if err := checkSessionSecret(*secret); err != nil {
 		return err
 	}

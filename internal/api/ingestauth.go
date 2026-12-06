@@ -22,9 +22,9 @@ import (
 //
 //   - a sender token, minted by an admin for one sender: the spans it sends belong to that sender, and the tenants
 //     it labels them with live in that sender's own namespace (see tenantKey);
-//   - the shared --otlp-token: a trusted sender with no name, whose tenant labels are used as they are.
+//   - the shared --otlp-token-file: a trusted sender with no name, whose tenant labels are used as they are.
 //
-// With neither configured the receivers refuse every push until an admin sets --otlp-token or mints a sender token.
+// With neither configured the receivers refuse every push until an admin sets --otlp-token-file or mints a sender token.
 type ingestAuth struct {
 	globalToken string
 	senders     *SenderStore

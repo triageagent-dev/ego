@@ -7,7 +7,7 @@ import (
 )
 
 // newFlagSet is flag.NewFlagSet whose usage text never shows the default of a flag that can hold a secret. Many
-// defaults come from the environment (EGO_SESSION_SECRET, EGO_OTLP_TOKEN, ...), and the usage text is printed on any
+// defaults come from the environment (as the session secret and OTLP token once did), and the usage text is printed on any
 // mistyped flag, into the pod's log.
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)

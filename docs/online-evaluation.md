@@ -85,7 +85,7 @@ a ConfigMap rendered from Helm values):
      "evaluators": [{"name": "jev_grounded"}, {"name": "hallucinations_v1", "numSamples": 1}]}
   ],
   "detector": {"window": "6h", "baseline": "168h", "minSamples": 12, "minDrop": 0.1},
-  "sinks": [{"type": "discord", "urlEnv": "EGO_DISCORD_WEBHOOK"},
+  "sinks": [{"type": "discord", "urlFile": "/var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL"},
             {"type": "webhook", "url": "http://…", "bearerTokenFile": "/var/run/…/token"}]
 }
 ```

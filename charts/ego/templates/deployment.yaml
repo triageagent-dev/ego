@@ -1,5 +1,6 @@
-{{- if and ((.Values.decision).token).audience .Values.jevSecret }}
-{{- fail "decision.token.audience and jevSecret both fill the Authorization header of the decision calls: set jevSecret to \"\" to send the projected ServiceAccount token, or leave decision.token.audience empty to send the key" }}
+{{- $hasJevKey := ternary .Values.secretManager.secrets.jevKey .Values.jevSecret .Values.secretManager.enabled }}
+{{- if and ((.Values.decision).token).audience $hasJevKey }}
+{{- fail "decision.token.audience and a decision API key (jevSecret, or secretManager.secrets.jevKey with secretManager.enabled) both fill the Authorization header of the decision calls: clear the key to send the projected ServiceAccount token, or leave decision.token.audience empty to send the key" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -90,6 +91,31 @@ spec:
             - --mcp-redirect-uris={{ join "," . }}
             {{- end }}
             - --session-db=/data/{{ .Values.persistence.dbFile }}
+            {{- if .Values.secretManager.enabled }}
+            {{- with .Values.secretManager.secrets }}
+            {{- if .otlpToken }}
+            - --otlp-token-file=/var/run/secrets/ego/sm/otlp-token
+            {{- end }}
+            {{- if $.Values.auth.enabled }}
+            - --github-client-secret-file=/var/run/secrets/ego/sm/github-client-secret
+            - --session-secret-file=/var/run/secrets/ego/sm/session-secret
+            {{- if .githubClientId }}
+            - --github-client-id-file=/var/run/secrets/ego/sm/github-client-id
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- else }}
+            {{- if .Values.otlpAuth.enabled }}
+            - --otlp-token-file=/var/run/secrets/ego/otlp/token
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - --github-client-secret-file=/var/run/secrets/ego/github/GITHUB_CLIENT_SECRET
+            - --session-secret-file=/var/run/secrets/ego/session/SESSION_SECRET
+            {{- if .Values.auth.githubClientIdKey }}
+            - --github-client-id-file=/var/run/secrets/ego/github/GITHUB_CLIENT_ID
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - --session-memory={{ .Values.persistence.memorySessions }}
             - --session-memory-mb={{ .Values.persistence.memoryMB }}
             - --session-retention={{ .Values.persistence.retention }}
@@ -114,30 +140,16 @@ spec:
             - name: GOMEMLIMIT
               value: {{ .Values.goMemLimit | quote }}
             {{- end }}
-            {{- if .Values.otlpAuth.enabled }}
-            - name: EGO_OTLP_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.otlpAuth.secret }}
-                  key: {{ .Values.otlpAuth.key | default "OTLP_TOKEN" }}
-            {{- end }}
             {{- if .Values.auth.enabled }}
+            {{- $idFromFile := ternary .Values.secretManager.secrets.githubClientId .Values.auth.githubClientIdKey .Values.secretManager.enabled }}
+            {{- if not $idFromFile }}
             - name: EGO_GITHUB_CLIENT_ID
               value: {{ .Values.auth.githubClientId | quote }}
+            {{- end }}
             - name: EGO_GITHUB_ORG
               value: {{ .Values.auth.githubOrg | quote }}
             - name: EGO_PUBLIC_URL
               value: {{ .Values.auth.publicUrl | quote }}
-            - name: EGO_GITHUB_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.auth.githubClientSecret }}
-                  key: GITHUB_CLIENT_SECRET
-            - name: EGO_SESSION_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.auth.sessionSecret }}
-                  key: SESSION_SECRET
             {{- end }}
             {{- if .Values.vertex.enabled }}
             - name: GOOGLE_GENAI_USE_VERTEXAI
@@ -171,21 +183,14 @@ spec:
             - name: EGO_DECISION_TOKEN_FILE
               value: /var/run/ego/decisions/token
             {{- end }}
-            {{- with .Values.jevSecret }}
-            - name: JEV_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . }}
-                  key: JEV_API_KEY
-                  optional: true
+            {{- if .Values.secretManager.enabled }}
+            {{- if .Values.secretManager.secrets.jevKey }}
+            - name: EGO_DECISION_API_KEY_FILE
+              value: /var/run/secrets/ego/sm/jev-key
             {{- end }}
-            {{- if and .Values.online.enabled .Values.online.discordSecret }}
-            - name: EGO_DISCORD_WEBHOOK
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.online.discordSecret }}
-                  key: DISCORD_WEBHOOK_URL
-                  optional: true
+            {{- else if .Values.jevSecret }}
+            - name: EGO_DECISION_API_KEY_FILE
+              value: /var/run/secrets/ego/jev/JEV_API_KEY
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -250,6 +255,36 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            # Secrets are files, never environment variables or flag values.
+            {{- if .Values.secretManager.enabled }}
+            - name: secret-manager
+              mountPath: /var/run/secrets/ego/sm
+              readOnly: true
+            {{- else }}
+            {{- if .Values.otlpAuth.enabled }}
+            - name: otlp-token
+              mountPath: /var/run/secrets/ego/otlp
+              readOnly: true
+            {{- end }}
+            {{- if .Values.auth.enabled }}
+            - name: github-oauth
+              mountPath: /var/run/secrets/ego/github
+              readOnly: true
+            - name: session-secret
+              mountPath: /var/run/secrets/ego/session
+              readOnly: true
+            {{- end }}
+            {{- if .Values.jevSecret }}
+            - name: jev-key
+              mountPath: /var/run/secrets/ego/jev
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.online.enabled .Values.online.discordSecret }}
+            - name: discord-webhook
+              mountPath: /var/run/secrets/ego/discord
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: session-db
           persistentVolumeClaim:
@@ -293,5 +328,64 @@ spec:
                   path: token
                   audience: {{ required "online.webhookToken.audience is required" .Values.online.webhookToken.audience }}
                   expirationSeconds: 3600
+        {{- end }}
+        {{- end }}
+        {{- if .Values.secretManager.enabled }}
+        - name: secret-manager
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "ego.name" . }}-secrets
+        {{- else }}
+        {{- if .Values.otlpAuth.enabled }}
+        - name: otlp-token
+          secret:
+            secretName: {{ .Values.otlpAuth.secret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.otlpAuth.key | default "OTLP_TOKEN" }}
+                path: token
+        {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: github-oauth
+          secret:
+            secretName: {{ .Values.auth.githubClientSecret }}
+            defaultMode: 0440
+            items:
+              - key: GITHUB_CLIENT_SECRET
+                path: GITHUB_CLIENT_SECRET
+              {{- with .Values.auth.githubClientIdKey }}
+              - key: {{ . }}
+                path: GITHUB_CLIENT_ID
+              {{- end }}
+        - name: session-secret
+          secret:
+            secretName: {{ .Values.auth.sessionSecret }}
+            defaultMode: 0440
+            items:
+              - key: SESSION_SECRET
+                path: SESSION_SECRET
+        {{- end }}
+        {{- with .Values.jevSecret }}
+        - name: jev-key
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+            optional: true
+            items:
+              - key: JEV_API_KEY
+                path: JEV_API_KEY
+        {{- end }}
+        {{- if and .Values.online.enabled .Values.online.discordSecret }}
+        # A discord sink reads it with urlFile: /var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL
+        - name: discord-webhook
+          secret:
+            secretName: {{ .Values.online.discordSecret }}
+            defaultMode: 0440
+            optional: true
+            items:
+              - key: DISCORD_WEBHOOK_URL
+                path: DISCORD_WEBHOOK_URL
         {{- end }}
         {{- end }}

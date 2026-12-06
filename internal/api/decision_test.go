@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,7 +30,7 @@ func TestRunDecisionEvaluators(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("JEV_API_URL", srv.URL)
-	t.Setenv("JEV_API_KEY", "k")
+	setDecisionKeyFile(t, "k")
 	t.Setenv("JEV_MODEL", "")
 
 	high := 0.9
@@ -70,10 +72,19 @@ func TestRunDecisionEvaluators(t *testing.T) {
 }
 
 func TestRunDecisionEvaluatorsNoKey(t *testing.T) {
-	t.Setenv("JEV_API_KEY", "")
 	evaluators := []evaluatorConfigDTO{{Type: "builtin", Name: "jev_grounded"}}
 	byEvaluator, _ := runDecisionEvaluators(context.Background(), evaluators, []adk.Invocation{{}}, nil, newDecisionClientGetter())
-	if r := byEvaluator[0]; len(r) != 1 || !strings.Contains(r[0].Error, "JEV_API_KEY") {
+	if r := byEvaluator[0]; len(r) != 1 || !strings.Contains(r[0].Error, "EGO_DECISION_API_KEY_FILE") {
 		t.Errorf("result = %+v, want a missing-key error", r)
 	}
+}
+
+// setDecisionKeyFile points EGO_DECISION_API_KEY_FILE at a file holding key.
+func setDecisionKeyFile(t *testing.T, key string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(p, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EGO_DECISION_API_KEY_FILE", p)
 }

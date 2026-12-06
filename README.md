@@ -81,7 +81,8 @@ prints the installed version. Download a binary from the release page and check 
 ```bash
 # download the binary for your platform from the latest GitHub release and put it on your PATH
 
-export EGO_OTLP_TOKEN=$(openssl rand -hex 32)   # the password your agent sends its traces with
+openssl rand -hex 32 > ~/.ego-otlp-token && chmod 600 ~/.ego-otlp-token   # the password your agent sends its traces with
+export EGO_OTLP_TOKEN_FILE=~/.ego-otlp-token
 ego serve --session-db ego.db
 ```
 
@@ -92,7 +93,7 @@ Now send traces. Any OpenTelemetry-instrumented agent works, with no SDK to add:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318      # gRPC exporters use :4317
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $EGO_OTLP_TOKEN"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $(cat ~/.ego-otlp-token)"
 ./your_agent
 ```
 
@@ -120,7 +121,7 @@ Point your agent's OpenTelemetry exporter at `ego:4318` (OTLP/HTTP) or `ego:4317
 service, as with `port-forward`. For GitHub sign-in, an ingress and per-team access see
 [charts/ego/README.md](charts/ego/README.md).
 
-Container only: `docker run -p 8001:8001 -p 4318:4318 -e EGO_NO_AUTH=true -e EGO_OTLP_TOKEN=... -v ego:/data
+Container only: `docker run -p 8001:8001 -p 4318:4318 -e EGO_NO_AUTH=true -e EGO_OTLP_TOKEN_FILE=/run/secrets/otlp-token -v ./otlp-token:/run/secrets/otlp-token:ro -v ego:/data
 -e EGO_SESSION_DB_PATH=/data/ego.db ghcr.io/triageagent-dev/ego:latest`.
 
 ## The UI
@@ -146,7 +147,7 @@ Container only: `docker run -p 8001:8001 -p 4318:4318 -e EGO_NO_AUTH=true -e EGO
 | `safety_v1`, `multi_turn_task_success_v1`, `multi_turn_trajectory_quality_v1`, `multi_turn_tool_use_quality_v1` | Vertex AI Managed Eval (ADC) |
 | `jev_task_resolved`, `jev_grounded`, `jev_tool_use_appropriate`, `jev_matches_reference`, `jev_response_kind`, custom `jev:<key>` | Jev decision model |
 
-**Judge model.** The judge metrics call Gemini directly: `GEMINI_API_KEY`/`GOOGLE_API_KEY` or `--judge-api-key`,
+**Judge model.** The judge metrics call Gemini directly: `GEMINI_API_KEY`/`GOOGLE_API_KEY` or `--judge-api-key-file`,
 or Vertex AI through Application Default Credentials with `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT`
 and `GOOGLE_CLOUD_LOCATION` (no key at all).
 
@@ -186,7 +187,7 @@ Custom questions come from a JSON file; each becomes a `jev:<key>` metric. `expe
 ```
 
 ```bash
-export EGO_DECISION_API_KEY=...   # the default hosted decision model (JEV_API_KEY works too); EGO_DECISION_MODEL picks the model (default jev-1.13)
+export EGO_DECISION_API_KEY_FILE=~/.ego-decision-key   # a file holding the key of the default hosted decision model; EGO_DECISION_MODEL picks the model (default jev-1.13)
 ego run trace.json -m jev_task_resolved -m jev_grounded --jev-questions questions.json
 ```
 
@@ -206,7 +207,7 @@ Google's Gemini Decisions API is recognised by its host and gets its own request
 ```bash
 export EGO_DECISION_URL=https://generativelanguage.googleapis.com/v1beta/decisions
 export EGO_DECISION_MODEL=gemini-decision-1
-export EGO_DECISION_API_KEY=...                                # a Gemini API key
+export EGO_DECISION_API_KEY_FILE=~/.gemini-decisions-key           # a file holding a Gemini API key
 ```
 
 A gateway that forwards to Google and holds the key is not recognised by its host: set `EGO_DECISION_PROTOCOL=gemini`
@@ -379,7 +380,7 @@ export GEMINI_API_KEY=...
 ego serve --session-db ego.db --online-config online.json
 ```
 
-Scoring needs a judge model. `jev_*` evaluators use a decision model (`EGO_DECISION_API_KEY`, or `EGO_DECISION_URL` for your own) and a `jevCallsPerDay` budget instead. Sampling
+Scoring needs a judge model. `jev_*` evaluators use a decision model (`EGO_DECISION_API_KEY_FILE`, or `EGO_DECISION_URL` for your own) and a `jevCallsPerDay` budget instead. Sampling
 rates, regression detection and notification sinks are described in
 [docs/online-evaluation.md](docs/online-evaluation.md).
 
@@ -478,13 +479,13 @@ its own, so a call cannot ask for `spots/<other>`. ego then drops the call's `te
 Prompt `rsi_loop` returns the agent-side skill. Every tool is limited to the tenants the caller may see.
 
 ```bash
-EGO_SERVER_URL=https://ego.example.com ego mcp     # stdio; authenticates with --session-token / EGO_SESSION_TOKEN
+EGO_SERVER_URL=https://ego.example.com ego mcp     # stdio; authenticates with --session-token-file / EGO_SESSION_TOKEN_FILE
 ```
 
 To mint a token for it (a GitHub token signs in on the server's `/mcp` endpoint only, not on the REST API `ego mcp` uses):
 
 ```bash
-ego auth mint-token --name ci --role member --secret "$EGO_SESSION_SECRET"
+ego auth mint-token --name ci --role member --secret-file "$EGO_SESSION_SECRET_FILE"
 ```
 
 The token acts with the role given at minting (`viewer`, `member` default, `admin`); the label is only a name, so it does
@@ -514,14 +515,14 @@ curl -X POST "$EGO_SERVER_URL/api/admin/revocations" -H "Authorization: Bearer $
 
 ## Authentication and roles
 
-By default `serve` listens on loopback only. Without `--session-secret` it refuses any other address, because
+By default `serve` listens on loopback only. Without `--session-secret-file` it refuses any other address, because
 everyone who could reach it would be an admin; `--no-auth` (`EGO_NO_AUTH=true`) says that is intended (the chart passes
-it when `auth.enabled` is false). A secret must be at least 32 bytes, and an empty one counts as none. With `--session-secret`, `--github-client-id`,
-`--github-client-secret`, `--github-org` and `--public-url` it requires GitHub OAuth, restricted to members of
+it when `auth.enabled` is false). A secret must be at least 32 bytes, and an empty one counts as none. With `--session-secret-file`, `--github-client-id`,
+`--github-client-secret-file`, `--github-org` and `--public-url` it requires GitHub OAuth, restricted to members of
 the org. `/api/health` is never gated.
 
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
-`--otlp-token` (`EGO_OTLP_TOKEN`, at least 32 bytes) or the token of a sender an admin created, as
+`--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as
 `Authorization: Bearer <token>` (for the OTLP exporters: `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <token>"`).
 With neither configured, every push is refused (401) and the log says so; there is no open mode. The chart's
 `networkPolicy` additionally limits who can reach ports 4317 and 4318. The receivers are plain text unless you give
@@ -537,7 +538,7 @@ When a user's GitHub teams cannot be determined, the request is refused (browser
 falling back to the default role.
 
 ```bash
-ego serve --session-secret "$EGO_SESSION_SECRET" --session-db ego.db \
+ego serve --session-secret-file "$EGO_SESSION_SECRET_FILE" --session-db ego.db \
   --admin-github-users octocat --default-role member
 ```
 
@@ -561,14 +562,14 @@ ego separates what people see by **tenant**, and gives access by **GitHub team**
   **services** under its row in the switcher, by the `service.name` their sender declares. Picking one narrows the
   session list to the sessions that service reported (`service` on `list_sessions`, `services` on `list_tenants`). It is a
   filter on what the role already sees, not a grant: the name is whatever the sender says, and access stays with the tenant.
-- A signed-in user that **no grant covers sees nothing** (`--default-role none`, the default; `member` sees every tenant). Grants name GitHub logins, so a login is tied to the GitHub account that first signed in under it: another account that later takes the login is refused until an admin runs `DELETE /api/admin/identities/<login>`. Teams are read at sign-in. The shared `--otlp-token` is a sender with no name: its tenants keep
+- A signed-in user that **no grant covers sees nothing** (`--default-role none`, the default; `member` sees every tenant). Grants name GitHub logins, so a login is tied to the GitHub account that first signed in under it: another account that later takes the login is refused until an admin runs `DELETE /api/admin/identities/<login>`. Teams are read at sign-in. The shared `--otlp-token-file` is a sender with no name: its tenants keep
   their bare label as the key.
 - A sender that labels tenants with ids can have each one **named**, and the switcher, session badges and usage table
   show the name. The key stays the identity for grants and filters. The sender says the name itself: the span or
   resource attribute `ego.tenant.name` next to the tenant label (`OTEL_RESOURCE_ATTRIBUTES=ego.tenant=<label>,ego.tenant.name=<name>`
   for a sender with one tenant; a sender with many puts it on each tenant's spans). ego keeps the first name it sees for
   a tenant of a named sender, unless the tenant already has one; an admin can set or clear a name per key, and that
-  always wins. An anonymous push (the shared `--otlp-token`) names no tenant.
+  always wins. An anonymous push (the shared `--otlp-token-file`) names no tenant.
 
 ```bash
 # a display name for a tenant key (admin; an empty name clears it)
@@ -625,10 +626,10 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_SESSION_RETENTION` | `--session-retention` | Delete sessions older than this (default `168h`) |
 | `EGO_KEEP_SAMPLED`, `EGO_SAMPLED_RETENTION` | `--keep-sampled`, `--sampled-retention` | Keep scored sessions longer (default on, `720h`) |
 | `EGO_CLIP_CONTENT`, `EGO_CONTENT_MAX_CHARS`, `EGO_INSTRUCTIONS_MAX_CHARS` | `--clip-content`, `--content-max-chars`, `--instructions-max-chars` | Cut long span texts before they are stored (default on, 16384, 2048) |
-| `EGO_SESSION_SECRET` | `--session-secret` | Signs session cookies and tokens; enables auth |
-| `EGO_GITHUB_CLIENT_ID`, `EGO_GITHUB_CLIENT_SECRET`, `EGO_GITHUB_ORG`, `EGO_PUBLIC_URL` | `--github-*`, `--public-url` | GitHub OAuth |
+| `EGO_SESSION_SECRET_FILE` | `--session-secret-file` | Signs session cookies and tokens; enables auth |
+| `EGO_GITHUB_CLIENT_ID`, `EGO_GITHUB_CLIENT_SECRET_FILE`, `EGO_GITHUB_ORG`, `EGO_PUBLIC_URL` | `--github-*`, `--public-url` | GitHub OAuth |
 | `EGO_ADMIN_GITHUB_USERS`, `EGO_DEFAULT_ROLE` | `--admin-github-users`, `--default-role` | Roles |
-| `EGO_OTLP_TOKEN` | `--otlp-token` | Shared bearer token for the OTLP receivers (sender tokens work too; with neither, pushes are refused) |
+| `EGO_OTLP_TOKEN_FILE` | `--otlp-token-file` | Shared bearer token for the OTLP receivers (sender tokens work too; with neither, pushes are refused) |
 | `EGO_OTLP_TLS_CERT`, `EGO_OTLP_TLS_KEY` | `--otlp-tls-cert`, `--otlp-tls-key` | PEM pair that turns on TLS for the OTLP receivers (both or neither; re-read when the files change) |
 | `EGO_TRUSTED_PROXIES` | `--trusted-proxies` | Addresses or CIDRs of the gateways in front of ego; a request from one counts, for the per-source limits on refused tokens, against the client in its `X-Forwarded-For`, not the gateway every client shares |
 | `EGO_EVAL_DAILY_TOKENS` | `--eval-daily-tokens` | Judge tokens interactive evaluation may use per UTC day (default 5000000, 0: unlimited) |
@@ -644,8 +645,8 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_GITHUB_TOKENS` | `--github-tokens` | Accept a raw GitHub access token of an org member on `/mcp` (off by default: such a token is accepted whichever application it was issued to). A person revoked by subject is refused with one from then on. `--no-github-tokens` is still accepted and keeps it off |
 | `EGO_ONLINE_CONFIG` | `--online-config` | Online evaluation config file |
 | `EGO_DECISION_URL`, `EGO_DECISION_MODEL`, `EGO_DECISION_MAX_STATE_BYTES` | (`ego run`: `--jev-model`) | The decision model behind the `jev_*` metrics; empty: the hosted default |
-| `EGO_DECISION_API_KEY` or `EGO_DECISION_TOKEN_FILE` | (`ego run`: `--jev-api-key`, `--jev-token-file`) | Its credential: a key, or a file read on every call and sent as the bearer (a projected ServiceAccount token for a gateway that checks a JWT); never both |
-| `EGO_SERVER_URL`, `EGO_SESSION_TOKEN` | `--server-url`, `--session-token` | For `ego mcp` |
+| `EGO_DECISION_API_KEY_FILE` or `EGO_DECISION_TOKEN_FILE` | (`ego run`: `--jev-api-key-file`, `--jev-token-file`) | Its credential: a key, or a file read on every call and sent as the bearer (a projected ServiceAccount token for a gateway that checks a JWT); never both |
+| `EGO_SERVER_URL`, `EGO_SESSION_TOKEN_FILE` | `--server-url`, `--session-token-file` | For `ego mcp` |
 
 ## Development
 

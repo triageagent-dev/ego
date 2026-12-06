@@ -23,7 +23,7 @@ func adminRevocationsHandler(revoked *revocations, ghTokens *githubTokenValidato
 			return
 		}
 		if revoked == nil {
-			writeEvaluateError(w, http.StatusServiceUnavailable, "token revocation requires --session-secret to be enabled")
+			writeEvaluateError(w, http.StatusServiceUnavailable, "token revocation requires --session-secret-file to be enabled")
 			return
 		}
 		switch r.Method {

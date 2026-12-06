@@ -28,7 +28,7 @@ var senderIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // Tenants. A sender is whoever holds an ingest token: a core, an agent, a plain OpenTelemetry exporter. One sender
 // can send many tenants, each named by the label on its spans. The tenant key is "<sender>/<label>", so two senders
-// that both send a tenant called "acme" have two different tenants. Spans sent with the shared --otlp-token belong to
+// that both send a tenant called "acme" have two different tenants. Spans sent with the shared --otlp-token-file belong to
 // no named sender: their key is the bare label.
 //
 // A grant (a role binding or a token's scope) names tenants by key, "<sender>/*" for every tenant of a sender, or "*"

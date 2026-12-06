@@ -101,6 +101,9 @@ auth:
   # combination, because it publishes the unauthenticated admin API on the gateway's host.
   allowOpenRoute: false
   githubClientId: ""
+  # -- Key of the auth.githubClientSecret Secret that holds the client ID (e.g. GITHUB_CLIENT_ID, synced from a secret
+  # store); when set the ID is read from it as a file and githubClientId is not used.
+  githubClientIdKey: ""
   # -- Role of a signed-in user no role binding covers: admin, member, viewer or none (no access). With none, give
   # every team a binding (tenants: ["*"] for staff, "<sender>/*" or "<sender>/<tenant>" for customers).
   # none is the default: access is granted per member (or team) by a role binding, and --admin-github-users names the
@@ -140,7 +143,7 @@ vertex:
   # -- Location of the Gemini judge alone. The newest Gemini models are served from "global" only; empty uses `location`.
   judgeLocation: global
 
-# -- Optional Secret holding JEV_API_KEY for the decision-model judges (the jev_* metrics). A decision model
+# -- Optional Secret with key JEV_API_KEY, mounted as a file, for the decision-model judges (the jev_* metrics). A decision model
 # served at your own endpoint needs no key unless it asks for one.
 jevSecret: ego-jev
 
@@ -206,6 +209,24 @@ automountServiceAccountToken: false
 # under OTLP_TOKEN; senders put it in their exporter headers as "Authorization: Bearer <token>". The receivers
 # always require a token: off, only the sender tokens an admin mints (POST /api/admin/senders) are accepted, and
 # with none minted every push is refused.
+# -- Read every secret from Google Secret Manager through the GKE Secret Manager add-on (enable it on the cluster),
+# mounted as files at /var/run/secrets/ego/sm; no Kubernetes Secret is used. Grant the pod's service account
+# roles/secretmanager.secretAccessor on each secret. A discord sink then reads
+# urlFile: /var/run/secrets/ego/sm/discord-webhook.
+secretManager:
+  enabled: false
+  # -- Project that holds the secrets
+  project: ""
+  secrets:
+    sessionSecret: ego-session-secret
+    githubClientSecret: ego-github-oauth-client-secret
+    # -- Secret holding the client ID; empty uses auth.githubClientId
+    githubClientId: ""
+    # -- Secret holding the shared OTLP token (e.g. ego-otlp-token); empty: senders use sender tokens only
+    otlpToken: ""
+    discordWebhook: ""
+    jevKey: ""
+
 otlpAuth:
   enabled: false
   secret: ego-otlp-token
@@ -295,8 +316,8 @@ httpRoute:
 # and rendered to JSON.
 online:
   enabled: false
-  # Secret with key DISCORD_WEBHOOK_URL; a discord sink reads it with
-  # urlEnv: EGO_DISCORD_WEBHOOK.
+  # Secret with key DISCORD_WEBHOOK_URL, mounted as a file; a discord sink
+  # reads it with urlFile: /var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL.
   discordSecret: ""
   # A projected service-account token for a webhook or event sink whose
   # receiver authenticates in-cluster callers by TokenReview; set

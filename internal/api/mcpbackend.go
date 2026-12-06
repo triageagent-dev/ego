@@ -245,7 +245,7 @@ func (b *mcpBackend) adminRoles(ctx context.Context) (*RoleStore, error) {
 		return nil, errors.New("admin role required")
 	}
 	if b.roles == nil {
-		return nil, errors.New("role management requires --session-secret (and GitHub OAuth) to be enabled")
+		return nil, errors.New("role management requires --session-secret-file (and GitHub OAuth) to be enabled")
 	}
 	return b.roles, nil
 }
@@ -420,7 +420,7 @@ func (b *mcpBackend) RevokeAPIToken(ctx context.Context, tokenID string) (map[st
 		return nil, errors.New("admin role required")
 	}
 	if b.revoked == nil {
-		return nil, errors.New("token revocation requires --session-secret to be enabled")
+		return nil, errors.New("token revocation requires --session-secret-file to be enabled")
 	}
 	tokenID = strings.TrimSpace(tokenID)
 	if !apiTokenID.MatchString(tokenID) {
@@ -440,7 +440,7 @@ func (b *mcpBackend) ListAPITokens(ctx context.Context) ([]mcptools.MintedAPITok
 		return nil, errors.New("admin role required")
 	}
 	if b.revoked == nil {
-		return nil, errors.New("API tokens require --session-secret to be enabled")
+		return nil, errors.New("API tokens require --session-secret-file to be enabled")
 	}
 	out := []mcptools.MintedAPIToken{}
 	for _, m := range b.revoked.listMinted() {

@@ -30,7 +30,7 @@ func countingDecisionServer(t *testing.T, calls *atomic.Int64) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"answers": ans})
 	}))
 	t.Cleanup(srv.Close)
-	for _, k := range []string{"EGO_DECISION_API_KEY", "JEV_API_KEY", "EGO_DECISION_TOKEN_FILE", "EGO_DECISION_MAX_STATE_BYTES", "EGO_DECISION_PROTOCOL", "EGO_DECISION_MODEL", "JEV_MODEL"} {
+	for _, k := range []string{"EGO_DECISION_API_KEY_FILE", "EGO_DECISION_TOKEN_FILE", "EGO_DECISION_MAX_STATE_BYTES", "EGO_DECISION_PROTOCOL", "EGO_DECISION_MODEL", "JEV_MODEL"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("EGO_DECISION_URL", srv.URL)

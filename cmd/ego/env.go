@@ -5,11 +5,53 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // env reads a setting from EGO_<key>.
 func env(key string) string {
 	return os.Getenv("EGO_" + key)
+}
+
+// secretFromFile reads a secret from the file at path; an empty path is no secret. Secrets are read from files only
+// (a mounted Kubernetes Secret, a file of mode 0600 on a laptop), never from a flag value or the environment: a flag
+// value shows in the process list and the pod spec, and an environment variable is readable by every process in the
+// container and was printed by the usage text.
+func secretFromFile(what, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", what, err)
+	}
+	s := strings.TrimRight(string(b), "\r\n")
+	if s == "" {
+		return "", fmt.Errorf("%s: %s is empty", what, path)
+	}
+	return s, nil
+}
+
+// removedSecretEnv are the environment variables that used to carry secrets, with what replaced each. A process
+// started with one of them set refuses to run, so a deployment not yet moved to files does not start with no
+// secret (no sign-in) instead.
+var removedSecretEnv = []struct{ name, use string }{
+	{"EGO_SESSION_SECRET", "--session-secret-file (EGO_SESSION_SECRET_FILE)"},
+	{"EGO_GITHUB_CLIENT_SECRET", "--github-client-secret-file (EGO_GITHUB_CLIENT_SECRET_FILE)"},
+	{"EGO_OTLP_TOKEN", "--otlp-token-file (EGO_OTLP_TOKEN_FILE)"},
+	{"EGO_SESSION_TOKEN", "--session-token-file (EGO_SESSION_TOKEN_FILE)"},
+	{"EGO_DECISION_API_KEY", "--jev-api-key-file (EGO_DECISION_API_KEY_FILE)"},
+	{"JEV_API_KEY", "--jev-api-key-file (EGO_DECISION_API_KEY_FILE)"},
+}
+
+// refuseSecretEnv fails when a removed secret environment variable is set.
+func refuseSecretEnv() error {
+	for _, e := range removedSecretEnv {
+		if _, ok := os.LookupEnv(e.name); ok {
+			return fmt.Errorf("%s is no longer read: secrets come from files only; unset it and use %s", e.name, e.use)
+		}
+	}
+	return nil
 }
 
 // minSecretLen is the shortest signing secret accepted: cookies and tokens are HMAC-SHA256 under it, so a short

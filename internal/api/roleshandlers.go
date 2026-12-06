@@ -8,7 +8,7 @@ import (
 // DELETE /api/admin/roles/{id}: the REST surface an admin uses to assign
 // Roles to GitHub usernames/teams (see roles.go). Every handler here
 // requires RoleInfo.IsAdmin - checked via roleInfoOrOpen, so with RBAC
-// unconfigured (no --session-secret) these behave exactly like every
+// unconfigured (no --session-secret-file) these behave exactly like every
 // other route: open, no role to check.
 
 // roleBindingRequest is POST /api/admin/roles' request body. Setting ID
@@ -32,7 +32,7 @@ func writeRoleForbidden(w http.ResponseWriter) {
 }
 
 func writeRolesUnavailable(w http.ResponseWriter) {
-	writeEvaluateError(w, http.StatusServiceUnavailable, "role management requires --session-secret (and GitHub OAuth) to be enabled")
+	writeEvaluateError(w, http.StatusServiceUnavailable, "role management requires --session-secret-file (and GitHub OAuth) to be enabled")
 }
 
 // adminRolesHandler implements GET (list) and POST (create/update) on
