@@ -349,7 +349,8 @@ Only the newest `--session-memory` completed sessions (default 200) stay in memo
 sample and stays for `--sampled-retention` (default 30 days) unless `--keep-sampled=false`. Before a span is stored,
 `--clip-content` (on by default) cuts each long text to `--content-max-chars` (16384) and a model's instructions and
 tool definitions, which every model call repeats, to `--instructions-max-chars` (2048); a JSON text is cut inside and
-stays valid JSON, and the cut text ends with a note of how much was kept. The three flags that close a segment of a
+stays valid JSON (one still over four times the limit loses the middle of its longest array), and the cut text
+ends with a note of how much was kept. Traces of an eval-set run are kept whole; online scores read what was kept. The three flags that close a segment of a
 thread (`--segment-idle`, `--segment-max-spans`, `--segment-max-age`) are described under Ingesting traces.
 
 ## Online evaluation

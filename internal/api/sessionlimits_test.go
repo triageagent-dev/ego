@@ -226,12 +226,13 @@ func TestPruneSessions_KeepsScoredSessionsLonger(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer archive.Close()
-	for id, at := range map[string]string{"plain": "2026-02-20T00:00:00Z", "scored": "2026-02-20T00:00:00Z", "oldscored": "2026-01-01T00:00:00Z", "new": "2026-03-05T00:00:00Z"} {
+	for id, at := range map[string]string{"plain": "2026-02-20T00:00:00Z", "scored": "2026-02-20T00:00:00Z", "oldscored": "2026-01-01T00:00:00Z", "new": "2026-03-05T00:00:00Z",
+		"th~2": "2026-02-20T00:00:00Z", "th~3": "2026-02-20T00:00:00Z", "th": "2026-02-20T00:00:00Z"} {
 		if _, err := archive.db.Exec(`INSERT INTO sessions (session_id, data, updated_at) VALUES (?, ?, ?)`, id, `{}`, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"scored", "oldscored"} {
+	for _, id := range []string{"scored", "oldscored", "th~3"} {
 		if err := archive.InsertOnlineEval(onlineEvalRow{SessionID: id, TraceID: "t", AtMs: 1}, "v", "m", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -241,11 +242,12 @@ func TestPruneSessions_KeepsScoredSessionsLonger(t *testing.T) {
 		t.Fatal(err)
 	}
 	sort.Strings(ids)
-	if strings.Join(ids, ",") != "oldscored,plain" {
-		t.Fatalf("pruned %v, want [oldscored plain]", ids)
+	// th~3 is scored, so th~2, its judge's context, stays too; th, two parts before, goes.
+	if strings.Join(ids, ",") != "oldscored,plain,th" {
+		t.Fatalf("pruned %v, want [oldscored plain th]", ids)
 	}
 	var left int
-	if err := archive.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&left); err != nil || left != 2 {
-		t.Fatalf("left %d, %v, want 2 (scored, new)", left, err)
+	if err := archive.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&left); err != nil || left != 4 {
+		t.Fatalf("left %d, %v, want 4 (scored, new, th~2, th~3)", left, err)
 	}
 }

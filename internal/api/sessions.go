@@ -1244,6 +1244,11 @@ func sessionAge(sess *Session) time.Time {
 	return sess.StartedAt
 }
 
+// keptSampledFor is how long a scored session is kept.
+func (s *SessionStore) keptSampledFor() time.Duration {
+	return max(s.sampledRetention, s.sessionRetention)
+}
+
 // pruneSessions deletes archived sessions older than sessionRetention, at
 // most once a day, drops them from memory too, and compacts the file when
 // anything was deleted.
@@ -1301,13 +1306,13 @@ func (s *SessionStore) pruneSessions() {
 		logx.Warnf("session archive: reading the free share: %v", err)
 	}
 	if free < compactFreeShare {
-		logx.Infof("session archive: pruned %d session(s) older than %s; %.0f%% of the file is free, not compacted (under %.0f%%)", n, s.sessionRetention, free*100, compactFreeShare*100)
+		logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s); %.0f%% of the file is free, not compacted (under %.0f%%)", n, s.sessionRetention, s.keptSampledFor(), free*100, compactFreeShare*100)
 		return
 	}
 	if err := s.store.Compact(); err != nil {
 		logx.Errorf("session archive: compact failed: %v", err)
 	}
-	logx.Infof("session archive: pruned %d session(s) older than %s and compacted (%.0f%% of the file was free)", n, s.sessionRetention, free*100)
+	logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s) and compacted (%.0f%% of the file was free)", n, s.sessionRetention, s.keptSampledFor(), free*100)
 }
 
 // compactFreeShare is the share of the archive file that must be free before a prune compacts it.
@@ -1461,6 +1466,7 @@ func (s *SessionStore) IngestBound(sender, tenant string, body map[string]any) i
 	}
 	var parsed []parsedResource
 	budget := otlp.NewDecodeBudget() // one for the whole export, however many resources it holds
+	clipBudget := otlp.NewClipBudget()
 	for _, rs := range asSlice(body["resourceSpans"]) {
 		resource := asMap(asMap(rs)["resource"])
 		p := parsedResource{resourceAttrs: otlp.DecodeAttributes(asSlice(resource["attributes"]))}
@@ -1469,9 +1475,12 @@ func (s *SessionStore) IngestBound(sender, tenant string, body map[string]any) i
 		p.evalSetID, _ = p.resourceAttrs[evalSetIDAttr].(string)
 		p.thread, _ = p.resourceAttrs[threadAttr].(string)
 		p.traces = otlp.ParseExportRequestWithBudget(map[string]any{"resourceSpans": []any{rs}}, budget)
-		for _, tr := range p.traces {
-			for _, sp := range tr.AllSpans {
-				otlp.ClipContent(sp, s.contentLimits)
+		// A trace of an eval-set run is compared with its references, so it is kept whole.
+		if p.evalSetID == "" {
+			for _, tr := range p.traces {
+				for _, sp := range tr.AllSpans {
+					otlp.ClipContent(sp, s.contentLimits, clipBudget)
+				}
 			}
 		}
 		if sender != "" && tenant != "" {

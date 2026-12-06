@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -404,30 +405,58 @@ func (s *SQLiteStore) ForEachSnapshot(fn func(sessionSnapshot)) error {
 	return rows.Err()
 }
 
-// PruneSessions deletes the sessions last updated before cutoff, except a session the online evaluation scored,
-// which goes once it was last updated before sampledCutoff: a scored session is the sample a later look at a
-// score or a finding needs whole. It returns the IDs it deleted.
+// PruneSessions deletes the sessions last updated before cutoff, except a session the online evaluation scored and
+// the segment before a scored segment of a thread (its judge's context), which go once last updated before
+// sampledCutoff: a scored session is the sample a later look at a score or a finding needs whole. It returns the
+// IDs it deleted.
 func (s *SQLiteStore) PruneSessions(cutoff, sampledCutoff time.Time) ([]string, error) {
 	at := cutoff.UTC().Format(time.RFC3339)
 	sampledAt := sampledCutoff.UTC().Format(time.RFC3339)
 	defer holdTimer("PruneSessions")()
-	rows, err := s.db.Query(`SELECT session_id FROM sessions WHERE updated_at < ?
-		AND (updated_at < ? OR session_id NOT IN (SELECT session_id FROM online_evals))`, at, sampledAt)
+	type row struct {
+		id     string
+		recent bool // updated at or after sampledCutoff
+	}
+	rows, err := s.db.Query(`SELECT session_id, updated_at >= ? FROM sessions WHERE updated_at < ?`, sampledAt, at)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var cands []row
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var r row
+		if err := rows.Scan(&r.id, &r.recent); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		cands = append(cands, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	scored := func(id string) (bool, error) {
+		var one int
+		err := s.db.QueryRow(`SELECT 1 FROM online_evals WHERE session_id = ?`, id).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	var ids []string
+	for _, r := range cands {
+		if r.recent {
+			keep, err := scored(r.id)
+			if err == nil && !keep {
+				keep, err = scored(nextSegmentID(r.id))
+			}
+			if err != nil {
+				return nil, err
+			}
+			if keep {
+				continue
+			}
+		}
+		ids = append(ids, r.id)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -446,6 +475,16 @@ func (s *SQLiteStore) PruneSessions(cutoff, sampledCutoff time.Time) ([]string, 
 		return nil, err
 	}
 	return ids, nil
+}
+
+// nextSegmentID is the id of the segment after id, were id a segment of a thread (segmentID).
+func nextSegmentID(id string) string {
+	if i := strings.LastIndex(id, segmentSep); i >= 0 {
+		if n, err := strconv.Atoi(id[i+len(segmentSep):]); err == nil && n >= 2 {
+			return id[:i] + segmentSep + strconv.Itoa(n+1)
+		}
+	}
+	return id + segmentSep + "2"
 }
 
 // FreeShare is the share of the database file that is free pages: space a
