@@ -13,7 +13,7 @@ func TestSecretFile_ReadsARotatedValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	s := NewSecretFile(p, "old")
+	s := NewSecretFile(p, "old", nil)
 	s.now = func() time.Time { return now }
 	if err := os.WriteFile(p, []byte("new-value\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -51,12 +51,9 @@ func TestIngestAuth_UsesTheRotatedSharedToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	f := NewSecretFile(p, old)
+	f := NewSecretFile(p, old, ValidOTLPToken)
 	f.now = func() time.Time { return now }
 	a := &ingestAuth{globalToken: old, globalTokenFile: f}
-	if err := os.WriteFile(p, []byte(rotated+"x"), 0o600); err != nil { // a different size, as a real rotation
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(p, []byte(rotated), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +69,7 @@ func TestGitHubOAuth_UsesTheRotatedClientSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	f := NewSecretFile(p, "first")
+	f := NewSecretFile(p, "first", nil)
 	f.now = func() time.Time { return now }
 	c := (&GitHubOAuthConfig{ClientSecret: "first"}).WithClientSecretFile(f)
 	if err := os.WriteFile(p, []byte("second-secret"), 0o600); err != nil {
@@ -81,5 +78,42 @@ func TestGitHubOAuth_UsesTheRotatedClientSecret(t *testing.T) {
 	now = now.Add(secretFileRecheck + time.Second)
 	if c.clientSecret() != "second-secret" {
 		t.Errorf("client secret = %q", c.clientSecret())
+	}
+}
+
+func TestSecretFile_RejectsAnInvalidRotation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "tok")
+	good := "good-token-0123456789abcdef0123456789"
+	if err := os.WriteFile(p, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	f := NewSecretFile(p, good, ValidOTLPToken)
+	f.now = func() time.Time { return now }
+	for _, bad := range []string{"short", "Bearer    ", "Bearer short"} {
+		if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(secretFileRecheck + time.Second)
+		if got := f.Value(); got != good {
+			t.Errorf("rotation to %q accepted: %q", bad, got)
+		}
+	}
+}
+
+func TestSecretFile_SameSizeRewriteIsRead(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s")
+	if err := os.WriteFile(p, []byte("aaaa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	f := NewSecretFile(p, "aaaa", nil)
+	f.now = func() time.Time { return now }
+	if err := os.WriteFile(p, []byte("bbbb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(secretFileRecheck + time.Second)
+	if got := f.Value(); got != "bbbb" {
+		t.Errorf("same-size rewrite missed: %q", got)
 	}
 }
