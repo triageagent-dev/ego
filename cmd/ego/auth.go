@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -29,7 +28,7 @@ func authCmd(args []string) error {
 // Accepted wherever a session cookie is: internal/api's requireSession Authorization: Bearer path, or the
 // cookie itself.
 func authMintTokenCmd(args []string) error {
-	fs := flag.NewFlagSet("auth mint-token", flag.ExitOnError)
+	fs := newFlagSet("auth mint-token")
 	name := fs.String("name", "", "label for the token (e.g. 'triage-core-otlp' or 'claude-code-mcp'), embedded as the token's subject and logged wherever it authenticates - not a GitHub username, since non-browser clients have no GitHub identity of their own (required)")
 	role := fs.String("role", "member", "role the token acts with: admin, member or viewer. It is not looked up from role bindings, so a label equal to a GitHub login does not inherit that user's role")
 	tenantsFlag := fs.String("tenants", "", "comma-separated tenants the token is limited to: <sender>/<tenant>, <sender>/* or *; it then sees only their data (empty: every tenant)")
