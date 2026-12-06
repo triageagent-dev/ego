@@ -193,3 +193,10 @@ func (a *ingestAuth) shared() string {
 	}
 	return a.globalToken
 }
+
+// minOTLPTokenLen is the shortest shared OTLP token accepted, at start (cmd/ego checkSecret) and on rotation.
+const minOTLPTokenLen = 32
+
+// ValidOTLPToken accepts a shared OTLP token of at least minOTLPTokenLen bytes once a "Bearer " prefix is taken off,
+// so a truncated or placeholder rotation does not weaken ingest.
+func ValidOTLPToken(v string) bool { return len(normalizeIngestToken(v)) >= minOTLPTokenLen }

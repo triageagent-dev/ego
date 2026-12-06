@@ -9,34 +9,30 @@ import (
 	"github.com/triageagent-dev/ego/internal/logx"
 )
 
-// secretFileRecheck is how often a SecretFile looks at its file again.
+// secretFileRecheck is how often a SecretFile reads its file again.
 const secretFileRecheck = 10 * time.Second
 
-// SecretFile is a secret read from a file and read again when the file changes, so a new version written to the
+// SecretFile is a secret read from a file and read again every secretFileRecheck, so a new version written to the
 // secret store (a mounted Kubernetes Secret or Secret Manager file, updated in place by the kubelet or the CSI
-// driver) reaches a running server without a restart. A file that cannot be read, or reads empty, keeps the last
-// value, so a rotation caught half-written does not leave the server without its secret.
+// driver) reaches a running server without a restart. The file is read whole each time (a secret is a few bytes),
+// so a rewrite of the same size within one mtime tick or a symlink swap is never missed. A file that cannot be read,
+// reads empty or fails valid keeps the last good value, and says so in the log once until it reads well again.
 type SecretFile struct {
-	path string
+	path  string
+	valid func(string) bool
 
 	mu      sync.Mutex
 	val     string
-	mod     time.Time
-	size    int64
 	checked time.Time
+	failing bool
 	now     func() time.Time
 }
 
-// NewSecretFile is the secret in path, starting from value (what the caller read at start). An empty path is a
-// fixed value.
-func NewSecretFile(path, value string) *SecretFile {
-	s := &SecretFile{path: path, val: value, now: time.Now}
-	if path != "" {
-		if fi, err := os.Stat(path); err == nil {
-			s.mod, s.size = fi.ModTime(), fi.Size()
-		}
-		s.checked = s.now()
-	}
+// NewSecretFile is the secret in path, starting from value (what the caller read and checked at start). valid, when
+// set, must accept a new value before it replaces the last one. An empty path is a fixed value.
+func NewSecretFile(path, value string, valid func(string) bool) *SecretFile {
+	s := &SecretFile{path: path, val: value, valid: valid, now: time.Now}
+	s.checked = s.now()
 	return s
 }
 
@@ -51,16 +47,31 @@ func (s *SecretFile) Value() string {
 		return s.val
 	}
 	s.checked = s.now()
-	fi, err := os.Stat(s.path)
-	if err != nil || (fi.ModTime().Equal(s.mod) && fi.Size() == s.size) {
+	b, err := os.ReadFile(s.path)
+	v := strings.TrimRight(string(b), "\r\n")
+	var why string
+	switch {
+	case err != nil:
+		why = err.Error()
+	case v == "":
+		why = "the file is empty"
+	case s.valid != nil && !s.valid(v):
+		why = "the new value is not a valid secret"
+	}
+	if why != "" {
+		if !s.failing {
+			logx.Warnf("secret file %s: %s; keeping the last good value", s.path, why)
+			s.failing = true
+		}
 		return s.val
 	}
-	b, err := os.ReadFile(s.path)
-	if v := strings.TrimRight(string(b), "\r\n"); err == nil && v != "" {
-		if v != s.val {
-			logx.Infof("secret file %s changed: the new value is in use", s.path)
-		}
-		s.val, s.mod, s.size = v, fi.ModTime(), fi.Size()
+	if s.failing {
+		logx.Infof("secret file %s reads again", s.path)
+		s.failing = false
+	}
+	if v != s.val {
+		logx.Infof("secret file %s changed: the new value is in use", s.path)
+		s.val = v
 	}
 	return s.val
 }
