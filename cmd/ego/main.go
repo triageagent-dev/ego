@@ -439,6 +439,8 @@ func serveCmd(args []string) error {
 		"SQLite file to persist streaming sessions across restarts (default: none, in-memory only); falls back to EGO_SESSION_DB_PATH")
 	sessionSecretFile := fs.String("session-secret-file", env("SESSION_SECRET_FILE"),
 		"file holding the HMAC secret that signs the ego_session cookie and ego's tokens (default: none, unauthenticated); falls back to EGO_SESSION_SECRET_FILE. Required (along with --github-client-id/--github-client-secret-file/--github-org/--public-url) to enable this service's own independent GitHub OAuth login flow; see internal/api/oauth.go.")
+	githubClientIDFile := fs.String("github-client-id-file", env("GITHUB_CLIENT_ID_FILE"),
+		"file holding the GitHub OAuth App client ID, read in place of --github-client-id (a client ID kept in a secret store next to its secret); falls back to EGO_GITHUB_CLIENT_ID_FILE")
 	githubClientID := fs.String("github-client-id", env("GITHUB_CLIENT_ID"),
 		"GitHub OAuth App client ID; falls back to EGO_GITHUB_CLIENT_ID. Setting this and --github-client-secret-file enables this service's own /auth/login, /auth/callback and /auth/logout - no other process is needed to log a user in.")
 	githubClientSecretFile := fs.String("github-client-secret-file", env("GITHUB_CLIENT_SECRET_FILE"),
@@ -529,6 +531,13 @@ func serveCmd(args []string) error {
 	otlpToken, err := secretFromFile("--otlp-token-file", *otlpTokenFile)
 	if err != nil {
 		return err
+	}
+	if *githubClientIDFile != "" {
+		id, err := secretFromFile("--github-client-id-file", *githubClientIDFile)
+		if err != nil {
+			return err
+		}
+		*githubClientID = id
 	}
 	if err := checkSessionSecret(sessionSecret); err != nil {
 		return err

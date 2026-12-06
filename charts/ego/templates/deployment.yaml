@@ -90,12 +90,30 @@ spec:
             - --mcp-redirect-uris={{ join "," . }}
             {{- end }}
             - --session-db=/data/{{ .Values.persistence.dbFile }}
+            {{- if .Values.secretManager.enabled }}
+            {{- with .Values.secretManager.secrets }}
+            {{- if .otlpToken }}
+            - --otlp-token-file=/var/run/secrets/ego/sm/otlp-token
+            {{- end }}
+            {{- if $.Values.auth.enabled }}
+            - --github-client-secret-file=/var/run/secrets/ego/sm/github-client-secret
+            - --session-secret-file=/var/run/secrets/ego/sm/session-secret
+            {{- if .githubClientId }}
+            - --github-client-id-file=/var/run/secrets/ego/sm/github-client-id
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- else }}
             {{- if .Values.otlpAuth.enabled }}
             - --otlp-token-file=/var/run/secrets/ego/otlp/token
             {{- end }}
             {{- if .Values.auth.enabled }}
             - --github-client-secret-file=/var/run/secrets/ego/github/GITHUB_CLIENT_SECRET
             - --session-secret-file=/var/run/secrets/ego/session/SESSION_SECRET
+            {{- if .Values.auth.githubClientIdKey }}
+            - --github-client-id-file=/var/run/secrets/ego/github/GITHUB_CLIENT_ID
+            {{- end }}
+            {{- end }}
             {{- end }}
             - --session-memory={{ .Values.persistence.memorySessions }}
             - --session-memory-mb={{ .Values.persistence.memoryMB }}
@@ -122,8 +140,10 @@ spec:
               value: {{ .Values.goMemLimit | quote }}
             {{- end }}
             {{- if .Values.auth.enabled }}
+            {{- if not (or .Values.auth.githubClientIdKey (and .Values.secretManager.enabled .Values.secretManager.secrets.githubClientId)) }}
             - name: EGO_GITHUB_CLIENT_ID
               value: {{ .Values.auth.githubClientId | quote }}
+            {{- end }}
             - name: EGO_GITHUB_ORG
               value: {{ .Values.auth.githubOrg | quote }}
             - name: EGO_PUBLIC_URL
@@ -161,7 +181,10 @@ spec:
             - name: EGO_DECISION_TOKEN_FILE
               value: /var/run/ego/decisions/token
             {{- end }}
-            {{- if .Values.jevSecret }}
+            {{- if and .Values.secretManager.enabled .Values.secretManager.secrets.jevKey }}
+            - name: EGO_DECISION_API_KEY_FILE
+              value: /var/run/secrets/ego/sm/jev-key
+            {{- else if .Values.jevSecret }}
             - name: EGO_DECISION_API_KEY_FILE
               value: /var/run/secrets/ego/jev/JEV_API_KEY
             {{- end }}
@@ -229,6 +252,11 @@ spec:
             {{- end }}
             {{- end }}
             # Secrets are files, never environment variables or flag values.
+            {{- if .Values.secretManager.enabled }}
+            - name: secret-manager
+              mountPath: /var/run/secrets/ego/sm
+              readOnly: true
+            {{- else }}
             {{- if .Values.otlpAuth.enabled }}
             - name: otlp-token
               mountPath: /var/run/secrets/ego/otlp
@@ -251,6 +279,7 @@ spec:
             - name: discord-webhook
               mountPath: /var/run/secrets/ego/discord
               readOnly: true
+            {{- end }}
             {{- end }}
       volumes:
         - name: session-db
@@ -297,6 +326,14 @@ spec:
                   expirationSeconds: 3600
         {{- end }}
         {{- end }}
+        {{- if .Values.secretManager.enabled }}
+        - name: secret-manager
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "ego.name" . }}-secrets
+        {{- else }}
         {{- if .Values.otlpAuth.enabled }}
         - name: otlp-token
           secret:
@@ -314,6 +351,10 @@ spec:
             items:
               - key: GITHUB_CLIENT_SECRET
                 path: GITHUB_CLIENT_SECRET
+              {{- with .Values.auth.githubClientIdKey }}
+              - key: {{ . }}
+                path: GITHUB_CLIENT_ID
+              {{- end }}
         - name: session-secret
           secret:
             secretName: {{ .Values.auth.sessionSecret }}
@@ -342,4 +383,5 @@ spec:
             items:
               - key: DISCORD_WEBHOOK_URL
                 path: DISCORD_WEBHOOK_URL
+        {{- end }}
         {{- end }}
