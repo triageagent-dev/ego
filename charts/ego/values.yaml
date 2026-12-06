@@ -222,8 +222,8 @@ secretManager:
     githubClientSecret: ego-github-oauth-client-secret
     # -- Secret holding the client ID; empty uses auth.githubClientId
     githubClientId: ""
-    # -- Shared OTLP token; empty: senders use sender tokens only
-    otlpToken: ego-otlp-token
+    # -- Secret holding the shared OTLP token (e.g. ego-otlp-token); empty: senders use sender tokens only
+    otlpToken: ""
     discordWebhook: ""
     jevKey: ""
 

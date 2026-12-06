@@ -1,5 +1,6 @@
-{{- if and ((.Values.decision).token).audience .Values.jevSecret }}
-{{- fail "decision.token.audience and jevSecret both fill the Authorization header of the decision calls: set jevSecret to \"\" to send the projected ServiceAccount token, or leave decision.token.audience empty to send the key" }}
+{{- $hasJevKey := ternary .Values.secretManager.secrets.jevKey .Values.jevSecret .Values.secretManager.enabled }}
+{{- if and ((.Values.decision).token).audience $hasJevKey }}
+{{- fail "decision.token.audience and a decision API key (jevSecret, or secretManager.secrets.jevKey with secretManager.enabled) both fill the Authorization header of the decision calls: clear the key to send the projected ServiceAccount token, or leave decision.token.audience empty to send the key" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -140,7 +141,8 @@ spec:
               value: {{ .Values.goMemLimit | quote }}
             {{- end }}
             {{- if .Values.auth.enabled }}
-            {{- if not (or .Values.auth.githubClientIdKey (and .Values.secretManager.enabled .Values.secretManager.secrets.githubClientId)) }}
+            {{- $idFromFile := ternary .Values.secretManager.secrets.githubClientId .Values.auth.githubClientIdKey .Values.secretManager.enabled }}
+            {{- if not $idFromFile }}
             - name: EGO_GITHUB_CLIENT_ID
               value: {{ .Values.auth.githubClientId | quote }}
             {{- end }}
@@ -181,9 +183,11 @@ spec:
             - name: EGO_DECISION_TOKEN_FILE
               value: /var/run/ego/decisions/token
             {{- end }}
-            {{- if and .Values.secretManager.enabled .Values.secretManager.secrets.jevKey }}
+            {{- if .Values.secretManager.enabled }}
+            {{- if .Values.secretManager.secrets.jevKey }}
             - name: EGO_DECISION_API_KEY_FILE
               value: /var/run/secrets/ego/sm/jev-key
+            {{- end }}
             {{- else if .Values.jevSecret }}
             - name: EGO_DECISION_API_KEY_FILE
               value: /var/run/secrets/ego/jev/JEV_API_KEY
