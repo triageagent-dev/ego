@@ -44,5 +44,5 @@ online:
           - name: hallucinations_v1
     sinks:
       - type: discord
-        urlEnv: EGO_DISCORD_WEBHOOK
+        urlFile: /var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL
         digest: true

@@ -51,7 +51,7 @@ LangSmith's OpenTelemetry export, which LangChain documents for LangChain and La
 
 ## Senders and tenants
 
-A token identifies a **sender**. A sender sends many **tenants**, labelled on its spans, and the tenant key is `<sender>/<label>`. Two senders can both send a tenant called `acme` and stay apart. The label is read from the span or resource attribute named by `--usage-tenant-attr`; a span with no label belongs to `default`. The shared `--otlp-token` names no sender, so its tenants are bare labels.
+A token identifies a **sender**. A sender sends many **tenants**, labelled on its spans, and the tenant key is `<sender>/<label>`. Two senders can both send a tenant called `acme` and stay apart. The label is read from the span or resource attribute named by `--usage-tenant-attr`; a span with no label belongs to `default`. The shared `--otlp-token-file` names no sender, so its tenants are bare labels.
 
 ### Names
 
@@ -126,7 +126,7 @@ Profiles live in a JSON file, `--online-config`. Evaluators have the shape of th
                       { "name": "hallucinations_v1", "numSamples": 1 } ] }
   ],
   "detector": { "window": "6h", "baseline": "168h", "minSamples": 12, "minDrop": 0.1 },
-  "sinks":    [ { "type": "discord", "urlEnv": "EGO_DISCORD_WEBHOOK" } ]
+  "sinks":    [ { "type": "discord", "urlFile": "/var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL" } ]
 }
 ```
 
@@ -247,10 +247,10 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`. The s
 | EGO_SESSION_RETENTION | `--session-retention` | Delete sessions older than this (default 168h) |
 | EGO_KEEP_SAMPLED, EGO_SAMPLED_RETENTION | `--keep-sampled`, `--sampled-retention` | Keep scored sessions longer (default on, 720h) |
 | EGO_CLIP_CONTENT, EGO_CONTENT_MAX_CHARS, EGO_INSTRUCTIONS_MAX_CHARS | `--clip-content`, `--content-max-chars`, `--instructions-max-chars` | Cut long span texts before they are stored (default on, 16384, 2048) |
-| EGO_SESSION_SECRET | `--session-secret` | Signs cookies and tokens; enables authentication |
+| EGO_SESSION_SECRET_FILE | `--session-secret-file` | Signs cookies and tokens; enables authentication |
 | EGO_GITHUB_*, EGO_PUBLIC_URL | `--github-*`, `--public-url` | GitHub OAuth for an organisation |
 | EGO_ADMIN_GITHUB_USERS, EGO_DEFAULT_ROLE | `--admin-github-users`, `--default-role` | Who is an admin; the role of anyone with no binding |
-| EGO_OTLP_TOKEN | `--otlp-token` | Shared bearer token for the receivers; sender tokens work too, and with neither a push is refused |
+| EGO_OTLP_TOKEN_FILE | `--otlp-token-file` | Shared bearer token for the receivers; sender tokens work too, and with neither a push is refused |
 | EGO_USAGE_TENANT_ATTR | `--usage-tenant-attr` | Span attribute the tenant label is read from |
 | EGO_EVAL_DAILY_TOKENS | `--eval-daily-tokens` | Judge tokens interactive evaluation may use per UTC day |
 | EGO_EVAL_LIMITS_FILE | `--eval-limits-file` | JSON file with the per-member and per-model limits of interactive evaluation (the chart sets it; the settings page is then read only) |
@@ -258,7 +258,7 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`. The s
 | EGO_ONLINE_CONFIG | `--online-config` | Online evaluation profiles, budget, detector and sinks |
 | EGO_TRUSTED_PROXIES | `--trusted-proxies` | Gateways whose `X-Forwarded-For` names the client for the per-source limits on refused tokens |
 | EGO_LOG_LEVEL, EGO_AUDIT_LOG | `--log-level`, `--audit-log` | Log threshold; log the user name of every sign-in, off by default (changes of access are always logged with the actor) |
-| EGO_SERVER_URL, EGO_SESSION_TOKEN | `--server-url`, `--session-token` | For `ego mcp`, which talks to a running server |
+| EGO_SERVER_URL, EGO_SESSION_TOKEN_FILE | `--server-url`, `--session-token-file` | For `ego mcp`, which talks to a running server |
 
 The judge uses a Gemini key or, with `GOOGLE_GENAI_USE_VERTEXAI=true`, Application Default Credentials. Vertex managed evaluation needs `GOOGLE_CLOUD_PROJECT` and, optionally, `GOOGLE_CLOUD_LOCATION`.
 

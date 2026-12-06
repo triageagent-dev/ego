@@ -252,10 +252,9 @@ func TestClientNoRetryOnClientErrorAndKeyRequired(t *testing.T) {
 	}
 
 	t.Setenv("JEV_API_URL", "")
-	t.Setenv("JEV_API_KEY", "")
 	t.Setenv("EGO_DECISION_URL", "")
-	t.Setenv("EGO_DECISION_API_KEY", "")
-	if _, err := NewClient("", "", ""); err == nil || !strings.Contains(err.Error(), "JEV_API_KEY") {
+	t.Setenv("EGO_DECISION_API_KEY_FILE", "")
+	if _, err := NewClient("", "", ""); err == nil || !strings.Contains(err.Error(), "EGO_DECISION_API_KEY_FILE") {
 		t.Errorf("NewClient without key: err = %v", err)
 	}
 	if Configured() {
@@ -300,8 +299,7 @@ func TestClientOwnEndpointNeedsNoKeyAndFitsState(t *testing.T) {
 		w.Write([]byte(`{"answers":{"q":{"type":"choice","choice":"a","probabilities":{"a":0.9,"b":0.1},"confidence":0.8}},"usage":{"input_tokens":5,"output_tokens":1}}`))
 	}))
 	defer srv.Close()
-	t.Setenv("JEV_API_KEY", "")
-	t.Setenv("EGO_DECISION_API_KEY", "")
+	t.Setenv("EGO_DECISION_API_KEY_FILE", "")
 	t.Setenv("JEV_API_URL", "")
 	t.Setenv("EGO_DECISION_URL", srv.URL)
 	t.Setenv("EGO_DECISION_MODEL", "tev1:4b")
@@ -418,8 +416,7 @@ func TestClientTokenFileIsReadOnEveryCall(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("first\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JEV_API_KEY", "")
-	t.Setenv("EGO_DECISION_API_KEY", "")
+	t.Setenv("EGO_DECISION_API_KEY_FILE", "")
 	t.Setenv("JEV_API_URL", "")
 	t.Setenv("EGO_DECISION_URL", srv.URL) // http to a loopback host
 	t.Setenv("EGO_DECISION_TOKEN_FILE", tokenFile)
@@ -474,8 +471,7 @@ func TestClientTokenFileIsReadOnEveryCall(t *testing.T) {
 // (by name, and after symlinks at read time), not together with a key, and an endpoint the token cannot reach in
 // the clear.
 func TestClientTokenFileGuards(t *testing.T) {
-	t.Setenv("JEV_API_KEY", "")
-	t.Setenv("EGO_DECISION_API_KEY", "")
+	t.Setenv("EGO_DECISION_API_KEY_FILE", "")
 	t.Setenv("JEV_API_URL", "")
 	t.Setenv("EGO_DECISION_TOKEN_FILE", "")
 	dir := t.TempDir()

@@ -48,7 +48,7 @@ func (m *GenAIModel) WithUsageHook(fn func(tokens int64)) *GenAIModel {
 // service account - no API key anywhere; EGO_JUDGE_LOCATION overrides the location for the judge alone), otherwise it falls back to the Gemini Developer API via
 // GEMINI_API_KEY/GOOGLE_API_KEY.
 //
-// An explicit apiKey (e.g. the CLI's --judge-api-key flag) always forces
+// An explicit apiKey (e.g. the CLI's --judge-api-key-file) always forces
 // the Gemini Developer API backend, since a caller who hands us a key
 // clearly wants it used rather than silently ignored in favor of ADC.
 func NewGenAIModel(ctx context.Context, apiKey, model string) (*GenAIModel, error) {

@@ -166,8 +166,10 @@ type Sink struct {
 	// generic event body, see EventOf).
 	Type string `json:"type"`
 	URL  string `json:"url,omitempty"`
-	// URLEnv names an env var holding the URL, so a secret URL (Discord's
-	// carries its token) stays out of the ConfigMap.
+	// URLFile is a file holding the URL, so a secret URL (Discord's carries its token) stays out of the ConfigMap;
+	// the chart mounts it from a Secret. It is read on every send.
+	URLFile string `json:"urlFile,omitempty"`
+	// URLEnv is no longer read (secrets come from files); a config that sets it is refused.
 	URLEnv string `json:"urlEnv,omitempty"`
 	// BearerTokenFile is read on every send (a projected token rotates).
 	BearerTokenFile string `json:"bearerTokenFile,omitempty"`
@@ -175,13 +177,17 @@ type Sink struct {
 	Digest bool `json:"digest,omitempty"`
 }
 
-// ResolvedURL is URL, or the value of URLEnv.
+// ResolvedURL is URL, or the content of URLFile ("" when it cannot be read).
 func (s Sink) ResolvedURL() string {
 	if s.URL != "" {
 		return s.URL
 	}
-	if s.URLEnv != "" {
-		return os.Getenv(s.URLEnv)
+	if s.URLFile != "" {
+		b, err := os.ReadFile(s.URLFile)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
 	}
 	return ""
 }
@@ -432,8 +438,11 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("online config: sink type %q is not discord, webhook or event", s.Type)
 		}
-		if s.URL == "" && s.URLEnv == "" {
-			return fmt.Errorf("online config: %s sink needs url or urlEnv", s.Type)
+		if s.URLEnv != "" {
+			return fmt.Errorf("online config: %s sink: urlEnv is no longer read, secrets come from files: use urlFile", s.Type)
+		}
+		if s.URL == "" && s.URLFile == "" {
+			return fmt.Errorf("online config: %s sink needs url or urlFile", s.Type)
 		}
 	}
 	return nil

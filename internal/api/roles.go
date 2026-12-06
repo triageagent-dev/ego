@@ -650,7 +650,7 @@ func roleInfoFromContext(ctx context.Context) (RoleInfo, bool) {
 
 // roleInfoOrOpen returns ctx's resolved RoleInfo, or an unrestricted
 // RoleAdmin when none was ever set - which is exactly the case whenever
-// RBAC isn't configured at all (no --session-secret, so requireSession/
+// RBAC isn't configured at all (no --session-secret-file, so requireSession/
 // withRole never even ran) or roleStore is nil for any other reason.
 // Every handler that gates a write or filters by agent calls this rather
 // than roleInfoFromContext directly, so "RBAC not configured" reliably

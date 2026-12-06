@@ -127,10 +127,10 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret secret] [--otlp-token token] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret ...]
-  ego mcp [--server-url http://localhost:8001] [--session-token ...] [--trace-dir dir] [--admin-tools]
+  ego mcp [--server-url http://localhost:8001] [--session-token-file path] [--trace-dir dir] [--admin-tools]
   ego version
 
 Run flags:
@@ -140,13 +140,13 @@ Run flags:
   --trajectory-match-type value EXACT | IN_ORDER | ANY_ORDER (default EXACT)
   --threshold float              pass/fail threshold applied to every metric (default 0.5)
   --output string                 text | json (default text)
-  --judge-api-key string          Gemini API key for judge-model metrics (falls back to GEMINI_API_KEY/GOOGLE_API_KEY,
+  --judge-api-key-file string     file holding the Gemini API key for judge-model metrics (else GEMINI_API_KEY/GOOGLE_API_KEY,
                                     or ADC/Vertex if GOOGLE_GENAI_USE_VERTEXAI=true - no key needed)
   --judge-model string             judge model for judge-model metrics (default gemini-3-flash-preview)
   --judge-samples int               samples per invocation for judge-model metrics, majority-voted (default 5)
   --rubric string                  rubric text for rubric_based_*_v1 metrics (repeatable); required by those metrics
   --jev-questions string           custom question file for the Jev eval; each question runs as a jev:<key> metric
-  --jev-api-key string             API key for jev_* metrics (falls back to EGO_DECISION_API_KEY, JEV_API_KEY)
+  --jev-api-key-file string        file holding the API key for jev_* metrics (falls back to EGO_DECISION_API_KEY_FILE)
   --jev-token-file string          file sent as the bearer instead of a key, read on every call (falls back to EGO_DECISION_TOKEN_FILE)
   --jev-model string               decision model for jev_* metrics (falls back to EGO_DECISION_MODEL, JEV_MODEL, default jev-1.13)
 
@@ -166,7 +166,7 @@ See docs/STATUS.md for what is supported.
 MCP: ego mcp starts a Model Context Protocol server on stdio (list_metrics,
 evaluate_traces, list_sessions, summarize_session) for use with Claude Code, Cursor, GitHub Copilot
 CLI, etc. list_sessions/summarize_session call --server-url/EGO_SERVER_URL (a running
-'ego serve'); pass --session-token/EGO_SESSION_TOKEN (from 'ego auth
+'ego serve'); pass --session-token-file (from 'ego auth
 mint-token') if that server has GitHub OAuth enabled. evaluate_traces is fully offline.
 `)
 }
@@ -196,12 +196,12 @@ var runFlagsWithValue = map[string]bool{
 	"trajectory-match-type": true,
 	"threshold":             true,
 	"output":                true,
-	"judge-api-key":         true,
+	"judge-api-key-file":    true,
 	"judge-model":           true,
 	"judge-samples":         true,
 	"rubric":                true,
 	"jev-questions":         true,
-	"jev-api-key":           true,
+	"jev-api-key-file":      true,
 	"jev-token-file":        true,
 	"jev-model":             true,
 }
@@ -240,16 +240,27 @@ func runCmd(args []string) error {
 	matchTypeFlag := fs.String("trajectory-match-type", "EXACT", "EXACT | IN_ORDER | ANY_ORDER")
 	threshold := fs.Float64("threshold", 0.5, "pass/fail threshold")
 	output := fs.String("output", "text", "text | json")
-	judgeAPIKey := fs.String("judge-api-key", "", "Gemini API key for judge-model metrics; falls back to GEMINI_API_KEY/GOOGLE_API_KEY, or ADC/Vertex if GOOGLE_GENAI_USE_VERTEXAI=true")
+	judgeAPIKeyFile := fs.String("judge-api-key-file", "", "file holding the Gemini API key for judge-model metrics; without it the Gemini SDK's own GEMINI_API_KEY/GOOGLE_API_KEY, or ADC/Vertex if GOOGLE_GENAI_USE_VERTEXAI=true")
 	judgeModel := fs.String("judge-model", judge.DefaultModel, "judge model for judge-model metrics")
 	judgeSamples := fs.Int("judge-samples", judge.DefaultNumSamples, "samples per invocation for judge-model metrics, aggregated by majority vote")
 	var rubrics metricFlags
 	fs.Var(&rubrics, "rubric", "rubric text for rubric_based_*_v1 metrics (repeatable); required by those metrics")
 	jevQuestions := fs.String("jev-questions", "", "custom question file for the Jev eval (runs as jev:<key> metrics)")
-	jevAPIKey := fs.String("jev-api-key", "", "API key for jev_* metrics; falls back to EGO_DECISION_API_KEY, then JEV_API_KEY")
+	jevAPIKeyFile := fs.String("jev-api-key-file", "", "file holding the API key for jev_* metrics; falls back to EGO_DECISION_API_KEY_FILE")
 	jevTokenFile := fs.String("jev-token-file", "", "file whose content is sent as the bearer for jev_* metrics instead of a key, read on every call (a projected ServiceAccount token for a gateway that checks a JWT); falls back to EGO_DECISION_TOKEN_FILE")
 	jevModel := fs.String("jev-model", "", "decision model for jev_* metrics; falls back to EGO_DECISION_MODEL, then JEV_MODEL, default "+decision.DefaultModel)
 	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if err := refuseSecretEnv(); err != nil {
+		return err
+	}
+	judgeAPIKey, err := secretFromFile("--judge-api-key-file", *judgeAPIKeyFile)
+	if err != nil {
+		return err
+	}
+	jevAPIKey, err := secretFromFile("--jev-api-key-file", *jevAPIKeyFile)
+	if err != nil {
 		return err
 	}
 
@@ -294,7 +305,7 @@ func runCmd(args []string) error {
 
 	var judgeModelClient judge.Model
 	if len(requestedJudgeMetrics) > 0 {
-		client, err := judge.NewGenAIModel(context.Background(), *judgeAPIKey, *judgeModel)
+		client, err := judge.NewGenAIModel(context.Background(), judgeAPIKey, *judgeModel)
 		if err != nil {
 			return fmt.Errorf("setting up judge model: %w", err)
 		}
@@ -324,7 +335,7 @@ func runCmd(args []string) error {
 		if jevRequests, err = decision.Requests(requestedJevMetrics, custom, *threshold); err != nil {
 			return err
 		}
-		if jevClient, err = decision.NewClient(*jevAPIKey, *jevTokenFile, *jevModel); err != nil {
+		if jevClient, err = decision.NewClient(jevAPIKey, *jevTokenFile, *jevModel); err != nil {
 			return err
 		}
 	}
@@ -420,24 +431,24 @@ func printTextReport(reports []traceReport) {
 
 func serveCmd(args []string) error {
 	fs := newFlagSet("serve")
-	addr := fs.String("addr", "127.0.0.1:8001", "listen address for the REST API and UI (behind auth when --session-secret is set)")
+	addr := fs.String("addr", "127.0.0.1:8001", "listen address for the REST API and UI (behind auth when --session-secret-file is set)")
 	otlpAddr := fs.String("otlp-addr", "127.0.0.1:4318", "listen address for the OTLP/HTTP trace receiver (never gated)")
 	otlpGRPCAddr := fs.String("otlp-grpc-addr", "127.0.0.1:4317", "listen address for the OTLP/gRPC trace receiver (never gated)")
 	healthAddr := fs.String("health-addr", "127.0.0.1:9090", "listen address for GET /api/health (its own port, always unauthenticated - see internal/api/server.go's Serve doc comment for why)")
 	sessionDB := fs.String("session-db", env("SESSION_DB_PATH"),
 		"SQLite file to persist streaming sessions across restarts (default: none, in-memory only); falls back to EGO_SESSION_DB_PATH")
-	sessionSecret := fs.String("session-secret", env("SESSION_SECRET"),
-		"HMAC secret used to sign/verify the ego_session cookie (default: none, unauthenticated); falls back to EGO_SESSION_SECRET. Required (along with --github-client-id/--github-client-secret/--github-org/--public-url) to enable this service's own independent GitHub OAuth login flow; see internal/api/oauth.go.")
+	sessionSecretFile := fs.String("session-secret-file", env("SESSION_SECRET_FILE"),
+		"file holding the HMAC secret that signs the ego_session cookie and ego's tokens (default: none, unauthenticated); falls back to EGO_SESSION_SECRET_FILE. Required (along with --github-client-id/--github-client-secret-file/--github-org/--public-url) to enable this service's own independent GitHub OAuth login flow; see internal/api/oauth.go.")
 	githubClientID := fs.String("github-client-id", env("GITHUB_CLIENT_ID"),
-		"GitHub OAuth App client ID; falls back to EGO_GITHUB_CLIENT_ID. Setting this and --github-client-secret enables this service's own /auth/login, /auth/callback and /auth/logout - no other process is needed to log a user in.")
-	githubClientSecret := fs.String("github-client-secret", env("GITHUB_CLIENT_SECRET"),
-		"GitHub OAuth App client secret; falls back to EGO_GITHUB_CLIENT_SECRET.")
+		"GitHub OAuth App client ID; falls back to EGO_GITHUB_CLIENT_ID. Setting this and --github-client-secret-file enables this service's own /auth/login, /auth/callback and /auth/logout - no other process is needed to log a user in.")
+	githubClientSecretFile := fs.String("github-client-secret-file", env("GITHUB_CLIENT_SECRET_FILE"),
+		"file holding the GitHub OAuth App client secret; falls back to EGO_GITHUB_CLIENT_SECRET_FILE.")
 	githubOrg := fs.String("github-org", env("GITHUB_ORG"),
-		"GitHub org whose active members are granted access once OAuth is enabled; falls back to EGO_GITHUB_ORG. Required whenever --github-client-id/--github-client-secret are set.")
+		"GitHub org whose active members are granted access once OAuth is enabled; falls back to EGO_GITHUB_ORG. Required whenever --github-client-id/--github-client-secret-file are set.")
 	publicURL := fs.String("public-url", env("PUBLIC_URL"),
-		"this service's own externally-reachable base URL, e.g. https://your-app.example.com, used to build an exact OAuth redirect_uri (PublicURL+\"/auth/callback\"); falls back to EGO_PUBLIC_URL. Required whenever --github-client-id/--github-client-secret are set (no fallback is derived from the incoming request - see internal/api/oauth.go's package doc).")
+		"this service's own externally-reachable base URL, e.g. https://your-app.example.com, used to build an exact OAuth redirect_uri (PublicURL+\"/auth/callback\"); falls back to EGO_PUBLIC_URL. Required whenever --github-client-id/--github-client-secret-file are set (no fallback is derived from the incoming request - see internal/api/oauth.go's package doc).")
 	adminGitHubUsers := fs.String("admin-github-users", env("ADMIN_GITHUB_USERS"),
-		"comma-separated GitHub logins idempotently granted the admin role at startup (see internal/api/roles.go); falls back to EGO_ADMIN_GITHUB_USERS. Only takes effect when --session-secret is set. The only way to get a first admin into an otherwise-empty role store - after that, admins manage every role (including further admins) via GET/POST /api/admin/roles.")
+		"comma-separated GitHub logins idempotently granted the admin role at startup (see internal/api/roles.go); falls back to EGO_ADMIN_GITHUB_USERS. Only takes effect when --session-secret-file is set. The only way to get a first admin into an otherwise-empty role store - after that, admins manage every role (including further admins) via GET/POST /api/admin/roles.")
 	defaultRole := fs.String("default-role", envOrDefault("DEFAULT_ROLE", "none"),
 		"role (admin | member | viewer | none) granted to any authenticated user with no matching role binding; falls back to EGO_DEFAULT_ROLE. \"none\" (the default) gives no access, so only teams and users with a binding see anything; \"member\" gives every org member read and write on every tenant.")
 	otlpTLSCert := fs.String("otlp-tls-cert", env("OTLP_TLS_CERT"),
@@ -479,9 +490,9 @@ func serveCmd(args []string) error {
 	evalLimitsFile := fs.String("eval-limits-file", env("EVAL_LIMITS_FILE"),
 		"JSON file with the interactive evaluation's limits per signed-in member and per judge model (the Helm chart mounts it from the value evalLimits); when set, the settings page shows them and cannot change them, otherwise an admin edits them there; falls back to EGO_EVAL_LIMITS_FILE")
 	noAuth := fs.Bool("no-auth", envBool("NO_AUTH"),
-		"serve on non-loopback addresses without a login. Without --session-secret, serve refuses to listen on anything but loopback unless this is set, because everyone who can reach it would be an admin; falls back to EGO_NO_AUTH=true")
-	otlpToken := fs.String("otlp-token", env("OTLP_TOKEN"),
-		"bearer token the OTLP/HTTP and OTLP/gRPC receivers require from senders (Authorization: Bearer ...); without it (and without a sender token) every push is refused; at least 32 bytes; falls back to EGO_OTLP_TOKEN")
+		"serve on non-loopback addresses without a login. Without --session-secret-file, serve refuses to listen on anything but loopback unless this is set, because everyone who can reach it would be an admin; falls back to EGO_NO_AUTH=true")
+	otlpTokenFile := fs.String("otlp-token-file", env("OTLP_TOKEN_FILE"),
+		"file holding the bearer token the OTLP/HTTP and OTLP/gRPC receivers require from senders (Authorization: Bearer ...); without it (and without a sender token) every push is refused; at least 32 bytes; falls back to EGO_OTLP_TOKEN_FILE")
 	logLevel := fs.String("log-level", env("LOG_LEVEL"),
 		"log threshold: debug, info, warn or error (default info); falls back to EGO_LOG_LEVEL")
 	githubTokens := fs.Bool("github-tokens", envBool("GITHUB_TOKENS"),
@@ -504,16 +515,31 @@ func serveCmd(args []string) error {
 	if err := logx.Setup(*logLevel); err != nil {
 		return err
 	}
-	if err := checkSessionSecret(*sessionSecret); err != nil {
+	if err := refuseSecretEnv(); err != nil {
 		return err
 	}
-	if err := checkSecret("OTLP token", *otlpToken); err != nil {
+	sessionSecret, err := secretFromFile("--session-secret-file", *sessionSecretFile)
+	if err != nil {
 		return err
 	}
-	if err := checkExposure(*sessionSecret, *noAuth, *addr, *otlpAddr, *otlpGRPCAddr, *healthAddr); err != nil {
+	githubClientSecret, err := secretFromFile("--github-client-secret-file", *githubClientSecretFile)
+	if err != nil {
 		return err
 	}
-	githubOAuth, err := api.GitHubOAuthConfigFromParams(*githubClientID, *githubClientSecret, *githubOrg, *sessionSecret, *publicURL)
+	otlpToken, err := secretFromFile("--otlp-token-file", *otlpTokenFile)
+	if err != nil {
+		return err
+	}
+	if err := checkSessionSecret(sessionSecret); err != nil {
+		return err
+	}
+	if err := checkSecret("OTLP token", otlpToken); err != nil {
+		return err
+	}
+	if err := checkExposure(sessionSecret, *noAuth, *addr, *otlpAddr, *otlpGRPCAddr, *healthAddr); err != nil {
+		return err
+	}
+	githubOAuth, err := api.GitHubOAuthConfigFromParams(*githubClientID, githubClientSecret, *githubOrg, sessionSecret, *publicURL)
 	if err != nil {
 		return fmt.Errorf("github OAuth config: %w", err)
 	}
@@ -548,10 +574,10 @@ func serveCmd(args []string) error {
 	if !*clipContent {
 		*contentMaxChars, *instructionsMaxChars = 0, 0
 	}
-	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, *sessionSecret, githubOAuth, adminUsers, *defaultRole,
+	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, sessionSecret, githubOAuth, adminUsers, *defaultRole,
 		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
 			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
-			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, *otlpToken, api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
+			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, otlpToken, api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
 }
 
 // envIntOrDefault reads an integer env var, falling back to def when it is

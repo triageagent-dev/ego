@@ -341,7 +341,7 @@ func (n *Notifier) discord(ctx context.Context, s Sink, text string) error {
 func (n *Notifier) post(ctx context.Context, s Sink, body any) error {
 	url := s.ResolvedURL()
 	if url == "" {
-		return fmt.Errorf("no url (urlEnv %q is empty)", s.URLEnv)
+		return fmt.Errorf("no url (urlFile %q is empty or unreadable)", s.URLFile)
 	}
 	b, err := json.Marshal(body)
 	if err != nil {

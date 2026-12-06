@@ -156,7 +156,7 @@ func requireSession(secret string, ghTokens *githubTokenValidator, revoked *revo
 
 // senderGate lets a sender's ingest token through to direct, the role-resolving handler, as the sender itself:
 // the agent that sends its traces with that token reads its own verdicts with it, and needs no second credential.
-// Any other request, including one bearing the shared --otlp-token (which names no sender), goes to session, the
+// Any other request, including one bearing the shared --otlp-token-file (which names no sender), goes to session, the
 // usual login check. It applies to the MCP path only, so a token minted for sending traces opens nothing else, and
 // only to a token minted with mcp: a token that just sends traces is not a read credential.
 //

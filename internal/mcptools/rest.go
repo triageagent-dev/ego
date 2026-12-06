@@ -66,7 +66,7 @@ func (b *REST) request(ctx context.Context, method, path string, body, out any) 
 		return fmt.Errorf("reading response from %s: %w", path, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("server at %s returned 401 Unauthorized - pass --session-token/EGO_SESSION_TOKEN (mint one with: ego auth mint-token --name <label>)", b.baseURL)
+		return fmt.Errorf("server at %s returned 401 Unauthorized - pass --session-token-file (mint one with: ego auth mint-token --name <label>)", b.baseURL)
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("server error %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))

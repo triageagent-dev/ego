@@ -266,7 +266,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	if ingest.configured() {
 		logx.Infof("OTLP ingest requires a bearer token (Authorization header / gRPC metadata)")
 	} else {
-		logx.Warnf("OTLP ingest has no token yet: every push on %s and %s is refused until --otlp-token is set or a sender token is created (POST /api/admin/senders)", otlpAddr, otlpGRPCAddr)
+		logx.Warnf("OTLP ingest has no token yet: every push on %s and %s is refused until --otlp-token-file is set or a sender token is created (POST /api/admin/senders)", otlpAddr, otlpGRPCAddr)
 	}
 
 	healthMux := http.NewServeMux()

@@ -108,14 +108,28 @@ func setting(names ...string) string {
 	return ""
 }
 
+// apiKeyFromFile is the key in the file EGO_DECISION_API_KEY_FILE names; a key is never read from the environment
+// itself. A file that is not there is no key (the chart mounts an optional Secret).
+func apiKeyFromFile() string {
+	path := setting("EGO_DECISION_API_KEY_FILE")
+	if path == "" {
+		return ""
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(string(b), "\r\n")
+}
+
 // Configured reports whether a client can be built from the environment: a key for the default endpoint, or an
 // endpoint of your own (which needs no key unless it asks for one).
 func Configured() bool {
-	return setting("EGO_DECISION_API_KEY", "JEV_API_KEY") != "" || setting("EGO_DECISION_TOKEN_FILE") != "" ||
+	return apiKeyFromFile() != "" || setting("EGO_DECISION_TOKEN_FILE") != "" ||
 		setting("EGO_DECISION_URL", "JEV_API_URL") != ""
 }
 
-// NewClient creates a client. apiKey falls back to EGO_DECISION_API_KEY then JEV_API_KEY; tokenFile, a file whose
+// NewClient creates a client. apiKey falls back to the file EGO_DECISION_API_KEY_FILE names; tokenFile, a file whose
 // content is sent as the bearer instead of a key (a projected ServiceAccount token for a gateway that checks a JWT),
 // falls back to EGO_DECISION_TOKEN_FILE and is read on every call; model falls back to EGO_DECISION_MODEL, JEV_MODEL,
 // then DefaultModel; EGO_DECISION_URL (JEV_API_URL) overrides the endpoint, and a state larger than
@@ -126,7 +140,7 @@ func Configured() bool {
 // The same rule holds for a key. No redirect is followed.
 func NewClient(apiKey, tokenFile, model string) (*Client, error) {
 	if apiKey == "" {
-		apiKey = setting("EGO_DECISION_API_KEY", "JEV_API_KEY")
+		apiKey = apiKeyFromFile()
 	}
 	if tokenFile == "" {
 		tokenFile = setting("EGO_DECISION_TOKEN_FILE")
@@ -142,7 +156,7 @@ func NewClient(apiKey, tokenFile, model string) (*Client, error) {
 		url = DefaultURL
 	}
 	if apiKey == "" && tokenFile == "" && url == DefaultURL {
-		return nil, fmt.Errorf("jev_* metrics need an API key for the default endpoint: set EGO_DECISION_API_KEY (or JEV_API_KEY, or pass --jev-api-key), or point EGO_DECISION_URL at your own decision model")
+		return nil, fmt.Errorf("jev_* metrics need an API key for the default endpoint: set EGO_DECISION_API_KEY_FILE (or pass --jev-api-key-file), or point EGO_DECISION_URL at your own decision model")
 	}
 	protocol := setting("EGO_DECISION_PROTOCOL")
 	if protocol != "" && protocol != "gemini" {
@@ -151,7 +165,7 @@ func NewClient(apiKey, tokenFile, model string) (*Client, error) {
 	googleKey := geminiURL(url)
 	gemini := googleKey || protocol == "gemini"
 	if googleKey && (apiKey == "" || tokenFile != "") {
-		return nil, errors.New("the Gemini Decisions API (" + geminiHost + ") takes an API key only: set EGO_DECISION_API_KEY (or JEV_API_KEY, or pass --jev-api-key), and no token file")
+		return nil, errors.New("the Gemini Decisions API (" + geminiHost + ") takes an API key only: set EGO_DECISION_API_KEY_FILE (or pass --jev-api-key-file), and no token file")
 	}
 	if googleKey && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(url)), "https://") {
 		return nil, errors.New("EGO_DECISION_URL: the Gemini Decisions API key is sent over https only")

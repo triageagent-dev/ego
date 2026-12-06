@@ -58,7 +58,7 @@ func mintAPIToken(secret string, req apiTokenRequest) (apiTokenResult, int, erro
 		return apiTokenResult{}, http.StatusBadRequest, fmt.Errorf(format, a...)
 	}
 	if secret == "" {
-		return apiTokenResult{}, http.StatusServiceUnavailable, errors.New("API tokens need --session-secret: this server runs without login")
+		return apiTokenResult{}, http.StatusServiceUnavailable, errors.New("API tokens need --session-secret-file: this server runs without login")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {

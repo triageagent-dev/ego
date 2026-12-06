@@ -52,7 +52,7 @@
 |---|---|---|---|
 | Judge model | Gemini via google.golang.org/genai; default gemini-3-flash-preview; any model name matching the judge-model pattern may be requested per evaluation | Vertex AI with Application Default Credentials (Workload Identity) when vertex.enabled; Gemini API key from the environment otherwise | Per-call output cap 8192 tokens |
 | Vertex managed evaluation | Vertex AI :evaluateInstances (safety and multi-turn metrics) | Application Default Credentials | Not metered by the online token budget; refused in online profiles |
-| Decision model (jev_* metrics) | Endpoint set by decision.url; default hosted endpoint https://openrouter.ai/api/alpha/decisions | Bearer key from JEV_API_KEY, or the pod's projected ServiceAccount token file; for Google's Gemini Decisions API (generativelanguage.googleapis.com) the key in x-goog-api-key | Up to 5 attempts per call |
+| Decision model (jev_* metrics) | Endpoint set by decision.url; default hosted endpoint https://openrouter.ai/api/alpha/decisions | Bearer key from EGO_DECISION_API_KEY_FILE, or the pod's projected ServiceAccount token file; for Google's Gemini Decisions API (generativelanguage.googleapis.com) the key in x-goog-api-key | Up to 5 attempts per call |
 | Prompt hardening | Untrusted-data notice at the head of every judge prompt; prompt block markers neutralised in quoted trace text; credentials (tokens, API keys, JWTs, private keys, Authorization values, password-style key=value pairs) and email addresses masked as [REDACTED] in the judge prompt, the decision request and the Vertex request (online config `redact`: off, keep emails, extra patterns) | n/a | Applies to judge, findings, recalibration and decision-model calls built from trace text; masks known shapes only |
 | Suggested corrections | A finding's judge-written suggestion is withheld from every token holder and from notification sinks until an admin signed in at the UI approves that exact text (`findings.requireApproval`, on by default; SHA-256 bound; a rewritten suggestion is unapproved again) | Session cookie only; no MCP tool can approve | The diagnosis, evidence and history are not withheld |
 | Budgets | Interactive evaluation: daily judge-token cap (default 5,000,000), per-member share 1/4, 2 concurrent and 10 per minute per member (admin exempt), 4 concurrent overall, per-model weight and cap; online evaluation: judgeTokensPerDay and jevCallsPerDay (chart default 2,000,000 and 1,000), restored from the archive after a restart | n/a | |
@@ -61,7 +61,7 @@
 | Egress: judge | Vertex AI regional or global endpoint; generativelanguage.googleapis.com with an API key | ADC or API key | Carries session text, redacted |
 | Egress: decision | decision.url | Bearer key, projected token, or x-goog-api-key (Google) | Carries session text and eval state, redacted |
 | Egress: sinks | Discord webhook, generic webhook, event endpoint (operator-configured URLs) | Webhook URL secret or bearer token file | Plain http with a token file only to loopback or in-cluster Service names |
-| Egress: MCP client (`ego mcp`) | `--server-url` / `EGO_SERVER_URL` (default http://localhost:8001), the REST API | `--session-token` / `EGO_SESSION_TOKEN` only, sent to https servers or loopback; no `gh` fallback | A raw GitHub token is not a REST credential |
+| Egress: MCP client (`ego mcp`) | `--server-url` / `EGO_SERVER_URL` (default http://localhost:8001), the REST API | `--session-token-file` / `EGO_SESSION_TOKEN_FILE` only, sent to https servers or loopback; no `gh` fallback | A raw GitHub token is not a REST credential |
 
 ## 5. Privileges
 
@@ -71,7 +71,7 @@
 | Projected tokens | Optional audience-bound ServiceAccount tokens for the decision gateway and the webhook sink | Off unless audience is set |
 | Pod security | runAsNonRoot, runAsUser 65532, fsGroup 65532, seccomp RuntimeDefault, allowPrivilegeEscalation false, readOnlyRootFilesystem true, capabilities drop ALL | |
 | Volumes | PersistentVolumeClaim at /data (1Gi default, kept on uninstall); emptyDir /tmp (256Mi); read-only ConfigMaps for eval limits and online config; optional read-only TLS Secret at /etc/ego/otlp-tls | |
-| Secrets read | GITHUB_CLIENT_SECRET, SESSION_SECRET, OTLP_TOKEN (optional), JEV_API_KEY (optional), DISCORD_WEBHOOK_URL (optional) via secretKeyRef; otlpTLS.secretName (optional, kubernetes.io/tls) as a volume | |
+| Secrets read | GITHUB_CLIENT_SECRET, SESSION_SECRET, OTLP_TOKEN (optional), EGO_DECISION_API_KEY_FILE (optional), DISCORD_WEBHOOK_URL (optional), each a Secret mounted as a read-only file (never an environment variable); otlpTLS.secretName (optional, kubernetes.io/tls) as a volume | |
 | Cloud IAM | Set by the operator through a Workload Identity annotation on the ServiceAccount | Not defined in the chart |
 | Application roles | admin, member, viewer; default role for a signed-in user with no binding: none in the chart, member in the binary (startup warning) | Bindings by GitHub login or team, with optional agent and tenant limits |
 | Bootstrap | --admin-github-users grants admin once per login at startup | |

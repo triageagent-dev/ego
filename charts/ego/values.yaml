@@ -140,7 +140,7 @@ vertex:
   # -- Location of the Gemini judge alone. The newest Gemini models are served from "global" only; empty uses `location`.
   judgeLocation: global
 
-# -- Optional Secret holding JEV_API_KEY for the decision-model judges (the jev_* metrics). A decision model
+# -- Optional Secret with key JEV_API_KEY, mounted as a file, for the decision-model judges (the jev_* metrics). A decision model
 # served at your own endpoint needs no key unless it asks for one.
 jevSecret: ego-jev
 
@@ -295,8 +295,8 @@ httpRoute:
 # and rendered to JSON.
 online:
   enabled: false
-  # Secret with key DISCORD_WEBHOOK_URL; a discord sink reads it with
-  # urlEnv: EGO_DISCORD_WEBHOOK.
+  # Secret with key DISCORD_WEBHOOK_URL, mounted as a file; a discord sink
+  # reads it with urlFile: /var/run/secrets/ego/discord/DISCORD_WEBHOOK_URL.
   discordSecret: ""
   # A projected service-account token for a webhook or event sink whose
   # receiver authenticates in-cluster callers by TokenReview; set

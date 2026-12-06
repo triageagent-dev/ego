@@ -34,7 +34,7 @@ skill (section 6). Everything stays producer-agnostic: nothing in ego names an a
   in-process against the stores. No tool is defined twice.
 - **Auth.** `/mcp` is behind `requireSession` + `withRole` like `/api`. In addition, a **sender token** (the
   OTLP ingest token the agent already sends its traces with, `SenderStore.Resolve`) authenticates as role
-  `member` limited to tenants `<sender>/*`. The shared `--otlp-token` does not: it names no sender. One token
+  `member` limited to tenants `<sender>/*`. The shared `--otlp-token-file` does not: it names no sender. One token
   for sending traces and reading verdicts; nothing new to mint.
 - **Tenant limits apply to every tool.** A tenant-limited role sees only its tenants' alerts, series, findings,
   corrections, labels, sessions and online runs. Tools that cannot be attributed to a tenant (role bindings,

@@ -278,8 +278,11 @@ func TestNotifier_DiscordAndWebhook(t *testing.T) {
 	if err := writeFile(tok, "secret\n"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TEST_DISCORD_URL", srv.URL)
-	n := &Notifier{Sinks: []Sink{{Type: "discord", URLEnv: "TEST_DISCORD_URL"}, {Type: "webhook", URL: srv.URL, BearerTokenFile: tok},
+	urlFile := t.TempDir() + "/discord"
+	if err := writeFile(urlFile, srv.URL+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	n := &Notifier{Sinks: []Sink{{Type: "discord", URLFile: urlFile}, {Type: "webhook", URL: srv.URL, BearerTokenFile: tok},
 		{Type: "event", URL: srv.URL, BearerTokenFile: tok}}}
 	cfg := &Config{Detector: Detector{Window: Duration(6 * time.Hour), Baseline: Duration(168 * time.Hour)}}
 	a := &Alert{ID: "alert-1", Key: SeriesKey{Tenant: "shop", Kind: "rca", Metric: "jev_grounded"},
