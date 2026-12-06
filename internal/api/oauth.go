@@ -25,11 +25,13 @@ import (
 // and the org whose active membership gates access. Constructing one (via
 // GitHubOAuthConfigFromParams) is what turns the auth gate on; see Serve.
 type GitHubOAuthConfig struct {
-	ClientID      string
-	ClientSecret  string
-	Org           string
-	SessionSecret string
-	PublicURL     string // e.g. "https://your-app.example.com", no trailing slash
+	ClientID     string
+	ClientSecret string
+	// clientSecretFile, when set, is where ClientSecret is read again after a rotation.
+	clientSecretFile *SecretFile
+	Org              string
+	SessionSecret    string
+	PublicURL        string // e.g. "https://your-app.example.com", no trailing slash
 	// AuditLog records who signed in or was refused, by GitHub username. Off by default: the sign-in trail carries no
 	// user names unless an operator asks for it. A change of access (auditLog in audit.go) is logged with the acting
 	// identity regardless: who changed who may do what is the record an operator must always have.
@@ -104,6 +106,21 @@ func GitHubOAuthConfigFromParams(clientID, clientSecret, org, sessionSecret, pub
 		SessionSecret: sessionSecret,
 		PublicURL:     publicURL,
 	}, nil
+}
+
+// WithClientSecretFile reads the client secret from f from now on, so a rotated secret is used without a restart.
+func (c *GitHubOAuthConfig) WithClientSecretFile(f *SecretFile) *GitHubOAuthConfig {
+	if c != nil {
+		c.clientSecretFile = f
+	}
+	return c
+}
+
+func (c *GitHubOAuthConfig) clientSecret() string {
+	if v := c.clientSecretFile.Value(); v != "" {
+		return v
+	}
+	return c.ClientSecret
 }
 
 func (c *GitHubOAuthConfig) callbackURL() string {
@@ -273,7 +290,7 @@ func authLogoutHandler(secret string, revoked *revocations) http.HandlerFunc {
 func exchangeCodeForToken(client *http.Client, cfg *GitHubOAuthConfig, code string) (string, error) {
 	form := url.Values{
 		"client_id":     {cfg.ClientID},
-		"client_secret": {cfg.ClientSecret},
+		"client_secret": {cfg.clientSecret()},
 		"code":          {code},
 		"redirect_uri":  {cfg.callbackURL()},
 	}

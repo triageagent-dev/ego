@@ -27,7 +27,9 @@ import (
 // With neither configured the receivers refuse every push until an admin sets --otlp-token-file or mints a sender token.
 type ingestAuth struct {
 	globalToken string
-	senders     *SenderStore
+	// globalTokenFile, when set, is where globalToken is read again after a rotation.
+	globalTokenFile *SecretFile
+	senders         *SenderStore
 
 	rejectMu   sync.Mutex
 	rejectLast time.Time
@@ -78,7 +80,7 @@ func (a *ingestAuth) required() bool {
 
 // configured reports whether any token can be presented: the shared one or a sender's.
 func (a *ingestAuth) configured() bool {
-	return a != nil && (a.globalToken != "" || a.senders.HasTokens())
+	return a != nil && (a.shared() != "" || a.senders.HasTokens())
 }
 
 func bearerToken(header string) (string, bool) {
@@ -104,7 +106,7 @@ func (a *ingestAuth) resolve(header string) (sender, tenant string, ok bool) {
 	if !has {
 		return "", "", false
 	}
-	if a.globalToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(a.globalToken)) == 1 {
+	if shared := a.shared(); shared != "" && subtle.ConstantTimeCompare([]byte(got), []byte(shared)) == 1 {
 		return "", "", true
 	}
 	tok, ok := a.senders.Resolve(got)
@@ -180,4 +182,14 @@ func normalizeIngestToken(s string) string {
 		return t
 	}
 	return s
+}
+
+// shared is the shared OTLP token as its file now holds it.
+func (a *ingestAuth) shared() string {
+	if a.globalTokenFile != nil {
+		if v := normalizeIngestToken(a.globalTokenFile.Value()); v != "" {
+			return v
+		}
+	}
+	return a.globalToken
 }
