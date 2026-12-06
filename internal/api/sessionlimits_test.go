@@ -2,6 +2,7 @@ package api
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -201,8 +202,9 @@ func TestFreeShare_SaysWhenACompactIsWorthIt(t *testing.T) {
 	if free, err := archive.FreeShare(); err != nil || free >= compactFreeShare {
 		t.Fatalf("free share of a full archive = %.2f, %v", free, err)
 	}
-	if n, err := archive.PruneSessions(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)); err != nil || n != 7 {
-		t.Fatalf("PruneSessions = %d, %v, want 7", n, err)
+	cut := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if ids, err := archive.PruneSessions(cut, cut); err != nil || len(ids) != 7 {
+		t.Fatalf("PruneSessions = %v, %v, want 7", ids, err)
 	}
 	free, err := archive.FreeShare()
 	if err != nil || free < compactFreeShare {
@@ -213,5 +215,37 @@ func TestFreeShare_SaysWhenACompactIsWorthIt(t *testing.T) {
 	}
 	if free, err := archive.FreeShare(); err != nil || free > 0.01 {
 		t.Fatalf("free share after a compact = %.2f, %v", free, err)
+	}
+}
+
+// TestPruneSessions_KeepsScoredSessionsLonger: past the retention an unscored session goes and a scored one stays
+// until the sampled retention.
+func TestPruneSessions_KeepsScoredSessionsLonger(t *testing.T) {
+	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for id, at := range map[string]string{"plain": "2026-02-20T00:00:00Z", "scored": "2026-02-20T00:00:00Z", "oldscored": "2026-01-01T00:00:00Z", "new": "2026-03-05T00:00:00Z"} {
+		if _, err := archive.db.Exec(`INSERT INTO sessions (session_id, data, updated_at) VALUES (?, ?, ?)`, id, `{}`, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"scored", "oldscored"} {
+		if err := archive.InsertOnlineEval(onlineEvalRow{SessionID: id, TraceID: "t", AtMs: 1}, "v", "m", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := archive.PruneSessions(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "oldscored,plain" {
+		t.Fatalf("pruned %v, want [oldscored plain]", ids)
+	}
+	var left int
+	if err := archive.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&left); err != nil || left != 2 {
+		t.Fatalf("left %d, %v, want 2 (scored, new)", left, err)
 	}
 }

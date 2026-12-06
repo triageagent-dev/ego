@@ -45,7 +45,25 @@ persistence:
   memoryMB: 256
   # -- Delete sessions not updated for this long, daily; the file is
   # compacted when a quarter of it is free (Go duration; "0" = keep forever).
-  retention: 720h
+  retention: 168h
+  # Sessions the online evaluation scored (the samples) are kept longer
+  # than the rest, so a score or finding can be looked into whole.
+  keepSampled:
+    # -- false removes every session at `retention`
+    enabled: true
+    # -- How long a scored session is kept (Go duration)
+    retention: 720h
+  # Long texts of a span (prompts, tool results) are cut before it is
+  # stored; a judge reads the request, the answer and the head of the rest.
+  clipContent:
+    # -- false stores every span whole
+    enabled: true
+    # -- Most characters kept of one text (a message, a tool's arguments or
+    # result)
+    maxChars: 16384
+    # -- Most characters kept of a model's instructions and tool definitions,
+    # which every model call repeats (0 = maxChars)
+    instructionsMaxChars: 2048
   # -- Warn (Discord, /api/health, the UI) when the volume has less than this
   # percent free. Set it above the free space to see the warning work.
   alertPercent: 10

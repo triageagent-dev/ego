@@ -404,18 +404,48 @@ func (s *SQLiteStore) ForEachSnapshot(fn func(sessionSnapshot)) error {
 	return rows.Err()
 }
 
-// PruneSessions deletes sessions last updated before cutoff.
-func (s *SQLiteStore) PruneSessions(cutoff time.Time) (int64, error) {
+// PruneSessions deletes the sessions last updated before cutoff, except a session the online evaluation scored,
+// which goes once it was last updated before sampledCutoff: a scored session is the sample a later look at a
+// score or a finding needs whole. It returns the IDs it deleted.
+func (s *SQLiteStore) PruneSessions(cutoff, sampledCutoff time.Time) ([]string, error) {
 	at := cutoff.UTC().Format(time.RFC3339)
-	if _, err := s.db.Exec("DELETE FROM session_index WHERE session_id IN (SELECT session_id FROM sessions WHERE updated_at < ?)", at); err != nil {
-		return 0, err
-	}
+	sampledAt := sampledCutoff.UTC().Format(time.RFC3339)
 	defer holdTimer("PruneSessions")()
-	res, err := s.db.Exec("DELETE FROM sessions WHERE updated_at < ?", at)
+	rows, err := s.db.Query(`SELECT session_id FROM sessions WHERE updated_at < ?
+		AND (updated_at < ? OR session_id NOT IN (SELECT session_id FROM online_evals))`, at, sampledAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return res.RowsAffected()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.Exec("DELETE FROM session_index WHERE session_id = ?", id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?", id); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // FreeShare is the share of the database file that is free pages: space a

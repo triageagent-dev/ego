@@ -202,7 +202,7 @@ func TestSessionIndexBackfillAndPrune(t *testing.T) {
 	if err := archive.Delete(ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := archive.PruneSessions(time.Now().Add(time.Hour)); err != nil {
+	if _, err := archive.PruneSessions(time.Now().Add(time.Hour), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	var left int

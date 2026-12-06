@@ -17,7 +17,7 @@ Persistence is optional. Without a session database, ego keeps the newest sessio
 | Concern | Behaviour |
 |---|---|
 | Memory | The newest completed sessions stay in memory (`--session-memory`, default 200); older ones are read from the archive by id |
-| Retention | `--session-retention`, default 720 hours; stale sessions are deleted daily and the file is compacted when a quarter of it is free |
+| Retention | `--session-retention`, default 168 hours (scored sessions `--sampled-retention`, 720 hours; long span texts cut at ingest by `--clip-content`); stale sessions are deleted daily and the file is compacted when a quarter of it is free |
 | Live feed | A WebSocket per open page with a heartbeat every 15 s; a debounced `changed` message per topic makes the usage, quality and runs views read again. Server-Sent Events remain as a fallback for curl |
 | Re-execution | None. ego scores recorded traces; it never calls the agent |
 
@@ -244,7 +244,9 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`. The s
 | EGO_SESSION_DB_PATH | `--session-db` | SQLite file; enables persistence, runs, online evaluation |
 | EGO_SESSION_MEMORY | `--session-memory` | Completed sessions kept in memory |
 | EGO_SESSION_MEMORY_MB | `--session-memory-mb` | Estimated megabytes of completed sessions kept in memory (default 256, 0 = no cap) |
-| EGO_SESSION_RETENTION | `--session-retention` | Delete sessions older than this |
+| EGO_SESSION_RETENTION | `--session-retention` | Delete sessions older than this (default 168h) |
+| EGO_KEEP_SAMPLED, EGO_SAMPLED_RETENTION | `--keep-sampled`, `--sampled-retention` | Keep scored sessions longer (default on, 720h) |
+| EGO_CLIP_CONTENT, EGO_CONTENT_MAX_CHARS, EGO_INSTRUCTIONS_MAX_CHARS | `--clip-content`, `--content-max-chars`, `--instructions-max-chars` | Cut long span texts before they are stored (default on, 16384, 2048) |
 | EGO_SESSION_SECRET | `--session-secret` | Signs cookies and tokens; enables authentication |
 | EGO_GITHUB_*, EGO_PUBLIC_URL | `--github-*`, `--public-url` | GitHub OAuth for an organisation |
 | EGO_ADMIN_GITHUB_USERS, EGO_DEFAULT_ROLE | `--admin-github-users`, `--default-role` | Who is an admin; the role of anyone with no binding |
