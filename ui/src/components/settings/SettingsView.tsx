@@ -8,7 +8,7 @@ import { PageTitle } from '../shell/PageTitle';
 import { errorStyle, pageStyle, subtitleStyle, titleStyle } from '../ui/page';
 import { EvalLimitsPanel } from './EvalLimitsPanel';
 import { EvalSettingsForm } from './EvalSettingsForm';
-import { Card, LimitMeter, Stat } from './parts';
+import { Card, LimitMeter, PageTabs, Stat } from './parts';
 import { ScoringJobsPanel } from './ScoringJobsPanel';
 
 type TabKey = 'scoring' | 'data' | 'evaluation';
@@ -73,13 +73,7 @@ export const SettingsView: React.FC = () => {
           <h1 css={titleStyle}>settings</h1>
           <p css={subtitleStyle}>what ego scores, what it keeps and what an evaluation may use</p>
         </PageTitle>
-        <div css={tabsStyle} role="tablist">
-          {TABS.map(([k, name]) => (
-            <button key={k} role="tab" aria-selected={tab === k} css={[tabStyle, tab === k && tabOnStyle]} onClick={() => pick(k)}>
-              {name}
-            </button>
-          ))}
-        </div>
+        <PageTabs tabs={TABS} tab={tab} onPick={pick} />
       </header>
 
       {error && <div css={errorStyle}>{error}</div>}
@@ -186,34 +180,6 @@ const headerRowStyle = css`
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
-`;
-
-const tabsStyle = css`
-  display: flex;
-  gap: 2px;
-  margin-right: auto;
-  padding: 2px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius);
-`;
-
-const tabStyle = css`
-  padding: 5px 14px;
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12.5px;
-  cursor: pointer;
-
-  &:hover {
-    color: var(--text-primary);
-  }
-`;
-
-const tabOnStyle = css`
-  background: var(--bg-elevated);
-  color: var(--text-primary);
 `;
 
 const bodyStyle = css`

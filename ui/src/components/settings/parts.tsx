@@ -69,6 +69,26 @@ export const LimitMeter: React.FC<{ item: LimitItem }> = ({ item }) => (
   </div>
 );
 
+/** The page's sections, side by side in its header. */
+export const PageTabs = <K extends string>({ tabs, tab, onPick }: { tabs: [K, React.ReactNode][]; tab: K; onPick: (k: K) => void }) => (
+  <div css={tabsStyle} role="tablist">
+    {tabs.map(([k, name]) => (
+      <button key={k} role="tab" aria-selected={tab === k} css={[tabStyle, tab === k && tabOnStyle]} onClick={() => onPick(k)}>
+        {name}
+      </button>
+    ))}
+  </div>
+);
+
+/** A figure with its name over it and what it counts under it. */
+export const Figure: React.FC<{ name: string; value: string; note?: string; bad?: boolean }> = ({ name, value, note, bad }) => (
+  <div css={statStyle}>
+    <div css={statNameStyle}>{name}</div>
+    <b style={bad ? { color: 'var(--status-failure)' } : undefined}>{value}</b>
+    {note && <div css={mutedStyle}>{note}</div>}
+  </div>
+);
+
 export const Card: React.FC<{ title: string; hint?: string; aside?: React.ReactNode; children: React.ReactNode }> = ({ title, hint, aside, children }) => (
   <section css={cardStyle}>
     <div css={cardHeadStyle}>
@@ -79,6 +99,34 @@ export const Card: React.FC<{ title: string; hint?: string; aside?: React.ReactN
     {children}
   </section>
 );
+
+const tabsStyle = css`
+  display: flex;
+  gap: 2px;
+  margin-right: auto;
+  padding: 2px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius);
+`;
+
+const tabStyle = css`
+  padding: 5px 14px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--text-primary);
+  }
+`;
+
+const tabOnStyle = css`
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+`;
 
 const statStyle = css`
   padding: 10px 14px;
