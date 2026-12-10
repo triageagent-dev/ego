@@ -127,7 +127,7 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--github-sign-in name=…,org=…,client-id=…,client-secret-file=…] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret-file path]
   ego mcp [--server-url http://localhost:8001] [--session-token-file path] [--trace-dir dir] [--admin-tools]
@@ -507,6 +507,10 @@ func serveCmd(args []string) error {
 		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); it renews only for 24h after the person's last browser sign-in, which reads their org membership and teams again; falls back to EGO_MCP_SIGNIN_TTL")
 	mcpRedirectURIs := fs.String("mcp-redirect-uris", env("MCP_REDIRECT_URIS"),
 		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: none). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
+	var signInSpecs []string
+	fs.Func("github-sign-in",
+		"one more GitHub sign-in, for another org with its own OAuth App, as name=<path word>,org=<org>,client-secret-file=<path> and client-id=<id> or client-id-file=<path>, with label=<button text> if wanted; repeatable. Its callback is <public-url>/auth/callback/<name>.",
+		func(v string) error { signInSpecs = append(signInSpecs, v); return nil })
 	auditLog := fs.Bool("audit-log", envBool("AUDIT_LOG"),
 		"log the GitHub user name of every sign-in and refused sign-in; off by default so the log carries no user names; falls back to EGO_AUDIT_LOG=true")
 	onlineConfig := fs.String("online-config", env("ONLINE_CONFIG"),
@@ -567,6 +571,15 @@ func serveCmd(args []string) error {
 		githubOAuth.MCPSignInTTL = *mcpSignInTTL
 		if v := strings.TrimSpace(*mcpRedirectURIs); v != "" {
 			githubOAuth.MCPRedirectURIs = strings.Split(v, ",")
+		}
+	}
+	for _, spec := range signInSpecs {
+		signIn, err := parseSignIn(spec)
+		if err != nil {
+			return fmt.Errorf("--github-sign-in: %w", err)
+		}
+		if err := githubOAuth.AddSignIn(signIn); err != nil {
+			return fmt.Errorf("--github-sign-in: %w", err)
 		}
 	}
 	if githubOAuth != nil && (*defaultRole == "member" || *defaultRole == "admin") {

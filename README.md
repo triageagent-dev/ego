@@ -519,7 +519,9 @@ By default `serve` listens on loopback only. Without `--session-secret-file` it 
 everyone who could reach it would be an admin; `--no-auth` (`EGO_NO_AUTH=true`) says that is intended (the chart passes
 it when `auth.enabled` is false). A secret must be at least 32 bytes, and an empty one counts as none. With `--session-secret-file`, `--github-client-id`,
 `--github-client-secret-file`, `--github-org` and `--public-url` it requires GitHub OAuth, restricted to members of
-the org. `/api/health` is never gated.
+the org. A further org with its own OAuth App is added with `--github-sign-in` (repeatable), for example an
+enterprise's managed accounts, which cannot join the first: its callback is `<public-url>/auth/callback/<name>`, and
+the sign-in page then shows one button per org. It needs `--default-role none`. Raw GitHub tokens (`--github-tokens`) stay limited to `--github-org`. `/api/health` is never gated.
 
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
 `--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as

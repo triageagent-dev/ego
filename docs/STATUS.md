@@ -75,7 +75,9 @@ What ego supports today, and what it does not.
   (`mintAPIToken`) with the server's session secret. An admin token is refused (400): that stays on `ego auth mint-token`,
   which also still mints delegate tokens and tokens for every tenant. The token is in the answer once, never stored or logged; the
   audit line `apitoken.mint` names who minted what and the token's id. Without `--session-secret-file` the route answers 503.
-- GitHub OAuth restricted to an org, signed session cookies, bearer tokens from `ego auth mint-token`, or, on `/mcp` only, a raw
+- GitHub OAuth restricted to an org, with further orgs, each with its own OAuth App, added by `--github-sign-in` (chart:
+  `auth.githubSignIns`; needs `--default-role none`; raw GitHub tokens stay limited to `--github-org`; removing one does
+  not end sessions already open), signed session cookies, bearer tokens from `ego auth mint-token`, or, on `/mcp` only, a raw
   GitHub token validated against org membership. A source whose GitHub tokens or ingest tokens keep being refused (30 in a
   minute) gets no more lookups for the rest of the minute; behind a gateway, `--trusted-proxies` (chart `trustedProxies`)
   names the gateways whose `X-Forwarded-For` tells the client apart, otherwise every client behind it shares one count.
