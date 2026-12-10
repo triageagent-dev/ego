@@ -1,3 +1,4 @@
+import { Pager, clampPage } from '../ui/Pager';
 import React, { useCallback, useMemo, useState } from 'react';
 import { css } from '@emotion/react';
 import { ChartBox } from '../ui/ChartBox';
@@ -136,6 +137,10 @@ function bucketLabel(start: number, bucketMs: number): string {
   return d.getHours() === 0 ? `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${hh}` : hh;
 }
 
+// Rows of a table's page, and how many of the largest sessions are read to page through.
+const ROWS = 15;
+const SESSIONS = 100;
+
 export const UsageView: React.FC = () => {
   // The range and the grouping are remembered per browser; the range starts at 24h.
   const [hours, setHoursState] = useState(() => {
@@ -146,14 +151,20 @@ export const UsageView: React.FC = () => {
     const saved = stored('ego.usage.dim');
     return DIMENSIONS.find((d) => d.key === saved)?.key ?? 'kind';
   });
+  // Each table's page, from 0; another range or grouping starts at the first one.
+  const [rowPage, setRowPage] = useState(0);
+  const [sessionPage, setSessionPage] = useState(0);
   const setHours = (h: number) => {
     setHoursState(h);
+    setRowPage(0);
+    setSessionPage(0);
     store('ego.usage.hours', String(h));
   };
   const [picked, setPicked] = useState<string | null>(null);
   const setDim = (d: Dimension) => {
     setDimState(d);
     setPicked(null);
+    setRowPage(0);
     store('ego.usage.dim', d);
   };
   const [series, setSeries] = useState<UsageSeries | null>(null);
@@ -166,7 +177,7 @@ export const UsageView: React.FC = () => {
 
   const load = useCallback(async (current: () => boolean) => {
     try {
-      const [s, c] = await Promise.all([getUsage(hours), getUsageSessions(hours, 25)]);
+      const [s, c] = await Promise.all([getUsage(hours), getUsageSessions(hours, SESSIONS)]);
       if (!current()) return;
       setSeries(s);
       setSessions(c);
@@ -422,7 +433,7 @@ export const UsageView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {view.rows.map(r => {
+                  {view.rows.slice(clampPage(rowPage, view.rows.length, ROWS) * ROWS).slice(0, ROWS).map(r => {
                     const t = r.input + r.output;
                     const share = total ? t / total : 0;
                     return (
@@ -454,6 +465,7 @@ export const UsageView: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            <Pager total={view.rows.length} page={clampPage(rowPage, view.rows.length, ROWS)} onChange={setRowPage} pageSize={ROWS} />
           </section>
 
           <section css={cardStyle}>
@@ -478,7 +490,7 @@ export const UsageView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {sessions.map(r => {
+                    {sessions.slice(clampPage(sessionPage, sessions.length, ROWS) * ROWS).slice(0, ROWS).map(r => {
                       const cost = estimateCostUsd(r.model, r.inputTokens, r.outputTokens, r.cacheReadTokens, r.cacheWriteTokens);
                       return (
                         <tr key={`${r.sessionId}|${r.model}`}>
@@ -501,6 +513,7 @@ export const UsageView: React.FC = () => {
                 </table>
               </div>
             )}
+            <Pager total={sessions.length} page={clampPage(sessionPage, sessions.length, ROWS)} onChange={setSessionPage} pageSize={ROWS} />
           </section>
         </>
       )}
