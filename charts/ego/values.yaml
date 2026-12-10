@@ -53,6 +53,10 @@ persistence:
     enabled: true
     # -- How long a scored session is kept (Go duration)
     retention: 720h
+  # -- Delete evaluation runs and their results this long after they were
+  # made, daily (Go duration; "0" = keep forever). Online scoring opens a run
+  # an hour for each tenant and kind it scores.
+  runsRetention: 2160h
   # Long texts of a span (prompts, tool results) are cut before it is
   # stored; a judge reads the request, the answer and the head of the rest.
   clipContent:

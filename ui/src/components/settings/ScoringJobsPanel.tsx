@@ -6,6 +6,7 @@ import { getOnlineJobs, listMetrics, listRubricSets, resetOnlineJobs, saveOnline
 import { RUBRIC_KIND_OF } from '../../lib/eval-config';
 import type { MetricMetadata, OnlineJob, OnlineJobs, RubricSet } from '../../lib/types';
 import { AVAILABLE_METRICS } from '../../lib/types';
+import { Card } from './parts';
 
 const DEFAULT_TURNS = 3;
 
@@ -75,38 +76,60 @@ export const ScoringJobsPanel: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
   const missing = jobs.some((j) => !j.kind.trim() || j.evaluators.length === 0);
   const unscored = loaded.unscored.filter((u) => !jobs.some((j) => j.kind === u.kind));
 
+  const name = (metric: string) => metric.replace(/_v\d+$/, '');
+  const turns = (j: OnlineJob) => j.maxInvocations ?? DEFAULT_TURNS;
+
   return (
     <div css={panelStyle}>
-      {jobs.length === 0 && <div css={noteStyle}>No jobs: nothing is being scored.</div>}
-      {jobs.map((job, i) => (
-        <div key={i} css={cardStyle}>
-          <div css={rowStyle} onClick={() => setOpen(open === i ? null : i)}>
-            <span css={kindStyle}>{job.kind || 'new job'}</span>
-            <span css={metaStyle}>
-              {job.evaluators.map((e) => e.name.replace(/_v\d+$/, '')).join(', ') || 'no metric yet'}
-            </span>
-            <span css={metaStyle}>
-              {job.perHour ?? rate}/h{job.perDay ? `, at most ${job.perDay} a day` : ''} · last {job.maxInvocations ?? DEFAULT_TURNS} turn{(job.maxInvocations ?? DEFAULT_TURNS) === 1 ? '' : 's'}
-            </span>
-            {canEdit && (
-              <button
-                css={removeStyle}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setJobs(jobs.filter((_, k) => k !== i));
-                  setOpen(null);
-                }}
-                title="Remove this job"
-                aria-label="Remove this job"
-              >
-                <X size={12} />
-              </button>
-            )}
+      <Card
+        title={`Scoring jobs (${jobs.length})`}
+        hint="Each job scores a sample of finished sessions; the scores feed quality, alerts and findings."
+        aside={canEdit && <Button size="small" icon={<Plus size={12} />} onClick={() => add('')}>Add a job</Button>}
+      >
+        {jobs.length === 0 && <div css={noteStyle}>No jobs: nothing is being scored.</div>}
+        {jobs.length > 0 && (
+          <div css={headStyle}>
+            <span>Kind</span>
+            <span>Workspace</span>
+            <span>Scored with</span>
+            <span>How often</span>
+            <span />
           </div>
+        )}
+        {jobs.map((job, i) => (
+          <div key={i} css={[jobStyle, open === i && jobOpenStyle]}>
+            <div css={rowStyle} role="button" tabIndex={0} aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)} onKeyDown={(e) => e.key === 'Enter' && setOpen(open === i ? null : i)}>
+              <span css={kindStyle}>{job.kind || 'new job'}</span>
+              <span css={job.tenant ? tenantStyle : metaStyle}>{job.tenant || 'every'}{job.service ? ` · ${job.service}` : ''}</span>
+              <span css={chipsStyle}>
+                {job.evaluators.length === 0 && <span css={warnStyle}>no metric yet</span>}
+                {job.evaluators.map((e) => <span key={e.name} css={metricStyle}>{name(e.name)}</span>)}
+              </span>
+              <span css={rateStyle}>
+                {job.perHour ?? rate} an hour{job.perDay ? `, ${job.perDay} a day` : ''}
+                <span css={metaStyle}>last {turns(job)} turn{turns(job) === 1 ? '' : 's'}</span>
+              </span>
+              {canEdit ? (
+                <button
+                  css={removeStyle}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setJobs(jobs.filter((_, k) => k !== i));
+                    setOpen(null);
+                  }}
+                  title="Remove this job"
+                  aria-label="Remove this job"
+                >
+                  <X size={14} />
+                </button>
+              ) : <span />}
+            </div>
           {open === i && (
             <fieldset css={editorStyle} disabled={!canEdit}>
               <label css={labelStyle}>Kind of session</label>
               <Input size="small" value={job.kind} onChange={(e) => update(i, { kind: e.target.value })} placeholder="chat, or a pattern like *-spot" />
+              <label css={labelStyle}>Workspace (empty: every one)</label>
+              <Input size="small" value={job.tenant ?? ''} onChange={(e) => update(i, { tenant: e.target.value || undefined })} placeholder="every workspace" />
               <label css={labelStyle}>Scored with</label>
               <Select
                 size="small"
@@ -146,44 +169,41 @@ export const ScoringJobsPanel: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
               </div>
             </fieldset>
           )}
-        </div>
-      ))}
-
-      {unscored.length > 0 && (
-        <div css={unscoredStyle}>
-          <span css={labelStyle}>Sent sessions, nothing scores them:</span>
-          {unscored.map((u) => (
-            <button key={u.kind} css={chipStyle} disabled={!canEdit} onClick={() => add(u.kind)} title="Add a job for this kind">
-              {u.kind} <span css={metaStyle}>{u.sessions}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {canEdit && (
-        <>
-          <div css={pairStyle}>
-            <div>
-              <label css={labelStyle}>Default sessions an hour, per kind and tenant</label>
-              <InputNumber size="small" min={0.1} step={1} value={rate} onChange={(v) => setRate(v ?? 6)} />
-            </div>
-            <div css={addStyle}>
-              <Button size="small" icon={<Plus size={12} />} onClick={() => add('')}>Add a job</Button>
-            </div>
           </div>
-          <div css={actionsStyle}>
-            <Button size="small" type="primary" loading={busy} disabled={!dirty || missing} onClick={() => run(() => saveOnlineJobs({ perKindPerHour: rate, profiles: jobs }))}>
-              Save
-            </Button>
-            {dirty && <Button size="small" onClick={() => adopt(loaded)}>Discard changes</Button>}
+        ))}
+        {canEdit && (
+          <div css={defaultStyle}>
+            <span css={labelStyle}>Default sessions an hour, per kind and workspace</span>
+            <InputNumber size="small" min={0.1} step={1} value={rate} onChange={(v) => setRate(v ?? 6)} />
             {loaded.source === 'stored' && !dirty && (
               <Button size="small" loading={busy} onClick={() => run(resetOnlineJobs)} title="Drop what was saved here and score as the server's configuration says">
                 Use the server's configuration
               </Button>
             )}
           </div>
-          {missing && dirty && <div css={warnStyle}>Every job needs a kind and at least one metric.</div>}
-        </>
+        )}
+      </Card>
+
+      {unscored.length > 0 && (
+        <Card title="Not scored" hint={canEdit ? 'Sessions arrive that no job covers. Click a kind to add one.' : 'Sessions arrive that no job covers.'}>
+          <div css={unscoredStyle}>
+            {unscored.map((u) => (
+              <button key={u.kind} css={chipStyle} disabled={!canEdit} onClick={() => add(u.kind)}>
+                {canEdit && <Plus size={11} />} {u.kind} <span css={metaStyle}>{u.sessions} session{u.sessions === 1 ? '' : 's'}</span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {canEdit && dirty && (
+        <div css={saveBarStyle}>
+          <span>{missing ? 'Every job needs a kind and at least one metric.' : 'Unsaved changes'}</span>
+          <Button size="small" onClick={() => adopt(loaded)}>Discard</Button>
+          <Button size="small" type="primary" loading={busy} disabled={missing} onClick={() => run(() => saveOnlineJobs({ perKindPerHour: rate, profiles: jobs }))}>
+            Save
+          </Button>
+        </div>
       )}
       {error && <div css={errorStyle}>{error}</div>}
     </div>
@@ -193,7 +213,7 @@ export const ScoringJobsPanel: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
 const panelStyle = css`
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 14px;
 `;
 
 const noteStyle = css`
@@ -202,51 +222,116 @@ const noteStyle = css`
   font-size: 12px;
 `;
 
-const cardStyle = css`
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius);
-  background: var(--card-bg);
-  font-size: 12px;
+const columns = 'minmax(90px, 1fr) minmax(90px, 1.2fr) minmax(0, 2.6fr) minmax(120px, 1.2fr) 24px';
+
+const headStyle = css`
+  display: grid;
+  grid-template-columns: ${columns};
+  gap: 12px;
+  padding: 0 10px 6px;
+  border-bottom: 1px solid var(--border-default);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+`;
+
+const jobStyle = css`
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+`;
+
+const jobOpenStyle = css`
+  background: var(--bg-elevated);
 `;
 
 const rowStyle = css`
-  display: flex;
+  display: grid;
+  grid-template-columns: ${columns};
   align-items: center;
   gap: 12px;
-  padding: 5px 10px;
+  padding: 9px 10px;
   cursor: pointer;
+
+  &:hover {
+    background: var(--bg-elevated);
+  }
 `;
 
 const kindStyle = css`
-  flex-shrink: 0;
   color: var(--text-primary);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+`;
+
+const tenantStyle = css`
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 `;
 
 const metaStyle = css`
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-muted);
+  font-size: 11px;
+`;
+
+const chipsStyle = css`
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+`;
+
+const metricStyle = css`
+  padding: 1px 7px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius);
   font-family: var(--font-mono);
   font-size: 11px;
+  overflow-wrap: anywhere;
+`;
 
-  &:nth-of-type(2) {
-    flex: 1;
-  }
+const rateStyle = css`
+  display: flex;
+  flex-direction: column;
 `;
 
 const removeStyle = css`
   display: inline-flex;
-  padding: 3px;
+  justify-content: center;
+  padding: 4px;
   border: none;
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
 
   &:hover {
-    color: var(--text-primary);
+    color: var(--status-failure);
+  }
+`;
+
+const defaultStyle = css`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+`;
+
+const saveBarStyle = css`
+  position: sticky;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent-primary);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  font-size: 12.5px;
+
+  > span {
+    margin-right: auto;
   }
 `;
 
@@ -274,31 +359,24 @@ const pairStyle = css`
   }
 `;
 
-const addStyle = css`
-  margin-left: auto;
-`;
-
-const actionsStyle = css`
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-`;
-
 const unscoredStyle = css`
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 `;
 
 const chipStyle = css`
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
   border: 1px dashed var(--border-default);
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 
   &:hover:not(:disabled) {

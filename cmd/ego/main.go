@@ -127,7 +127,7 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--github-sign-in name=…,org=…,client-id=…,client-secret-file=…] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--runs-retention 2160h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--github-sign-in name=…,org=…,client-id=…,client-secret-file=…] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret-file path]
   ego mcp [--server-url http://localhost:8001] [--session-token-file path] [--trace-dir dir] [--admin-tools]
@@ -471,6 +471,8 @@ func serveCmd(args []string) error {
 		"keep the sessions the online evaluation scored for --sampled-retention after --session-retention removed the rest; false removes every session at --session-retention; falls back to EGO_KEEP_SAMPLED")
 	sampledRetention := fs.Duration("sampled-retention", envDurationOrDefault("SAMPLED_RETENTION", api.DefaultSampledRetention),
 		"keep a session the online evaluation scored this long, after --session-retention removed the rest, so a score or finding can be looked into with its whole session (at or under --session-retention changes nothing); falls back to EGO_SAMPLED_RETENTION")
+	runsRetention := fs.Duration("runs-retention", envDurationOrDefault("RUNS_RETENTION", api.DefaultRunsRetention),
+		"delete evaluation runs and their results this long after they were made, once a day (0 = keep forever); falls back to EGO_RUNS_RETENTION")
 	clipContent := fs.Bool("clip-content", envBoolOrDefault("CLIP_CONTENT", true),
 		"cut the long texts of a span received to --content-max-chars and --instructions-max-chars before it is stored; false stores every span whole; falls back to EGO_CLIP_CONTENT")
 	contentMaxChars := fs.Int("content-max-chars", envIntOrDefault("CONTENT_MAX_CHARS", api.DefaultContentMaxChars),
@@ -598,7 +600,7 @@ func serveCmd(args []string) error {
 		*contentMaxChars, *instructionsMaxChars = 0, 0
 	}
 	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, sessionSecret, githubOAuth, adminUsers, *defaultRole,
-		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
+		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, RunsRetention: *runsRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
 			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
 			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, api.NewSecretFile(*otlpTokenFile, otlpToken, api.ValidOTLPToken), api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
 }

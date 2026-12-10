@@ -246,6 +246,7 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`. The s
 | EGO_SESSION_MEMORY_MB | `--session-memory-mb` | Estimated megabytes of completed sessions kept in memory (default 256, 0 = no cap) |
 | EGO_SESSION_RETENTION | `--session-retention` | Delete sessions older than this (default 168h) |
 | EGO_KEEP_SAMPLED, EGO_SAMPLED_RETENTION | `--keep-sampled`, `--sampled-retention` | Keep scored sessions longer (default on, 720h) |
+| EGO_RUNS_RETENTION | `--runs-retention` | Delete evaluation runs and their results after this long (default 2160h, 0 = never) |
 | EGO_CLIP_CONTENT, EGO_CONTENT_MAX_CHARS, EGO_INSTRUCTIONS_MAX_CHARS | `--clip-content`, `--content-max-chars`, `--instructions-max-chars` | Cut long span texts before they are stored (default on, 16384, 2048) |
 | EGO_SESSION_SECRET_FILE | `--session-secret-file` | Signs cookies and tokens; enables authentication |
 | EGO_GITHUB_*, EGO_PUBLIC_URL | `--github-*`, `--public-url` | GitHub OAuth for an organisation |

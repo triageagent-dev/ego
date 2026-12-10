@@ -196,6 +196,35 @@ func (s *SQLiteStore) InsertRunResults(runID string, rows []runResultRowDTO) err
 	return s.announce(topicRuns, tx.Commit())
 }
 
+// PruneRuns deletes the runs made before cutoff, each with its results, and returns how many it deleted.
+func (s *SQLiteStore) PruneRuns(cutoff time.Time) (int64, error) {
+	defer holdTimer("PruneRuns")()
+	at := cutoff.UTC().Format(time.RFC3339)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM run_results WHERE run_id IN (SELECT run_id FROM runs WHERE created_at < ?)", at); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM runs WHERE created_at < ?", at)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		s.announce(topicRuns, nil)
+	}
+	return n, nil
+}
+
 // ListRuns returns runs newest-first, optionally filtered by status and
 // paginated via before (an RFC3339 createdAt cursor, exclusive).
 func (s *SQLiteStore) ListRuns(statuses []string, limit int, before string) ([]runDTO, error) {

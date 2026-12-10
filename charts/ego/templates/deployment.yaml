@@ -150,6 +150,7 @@ spec:
             - --session-retention={{ .Values.persistence.retention }}
             - --keep-sampled={{ .Values.persistence.keepSampled.enabled }}
             - --sampled-retention={{ .Values.persistence.keepSampled.retention }}
+            - --runs-retention={{ .Values.persistence.runsRetention }}
             - --clip-content={{ .Values.persistence.clipContent.enabled }}
             - --content-max-chars={{ .Values.persistence.clipContent.maxChars }}
             - --instructions-max-chars={{ .Values.persistence.clipContent.instructionsMaxChars }}

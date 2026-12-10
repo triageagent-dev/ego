@@ -370,7 +370,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		if sessionSecret != "" {
 			guard = signedInOriginGuard
 		}
-		var handler http.Handler = securityHeaders(guard(publicHost, topMux))
+		var handler http.Handler = securityHeaders(guard(publicHost, compressAPI(topMux)))
 		// With no login on a loopback address every caller is an admin; a page on another domain that rebinds its name
 		// to 127.0.0.1 would pass the origin check, so only a loopback name is answered.
 		if sessionSecret == "" && listensOnLoopback(addr) {
