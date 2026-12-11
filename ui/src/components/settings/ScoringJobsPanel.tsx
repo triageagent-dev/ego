@@ -98,7 +98,12 @@ export const ScoringJobsPanel: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
         )}
         {jobs.map((job, i) => (
           <div key={i} css={[jobStyle, open === i && jobOpenStyle]}>
-            <div css={rowStyle} role="button" tabIndex={0} aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)} onKeyDown={(e) => e.key === 'Enter' && setOpen(open === i ? null : i)}>
+            <div css={rowStyle} role="button" tabIndex={0} aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)} onKeyDown={(e) => {
+              // Keys on the row itself only: Enter on its remove button must not open the row too.
+              if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+              e.preventDefault();
+              setOpen(open === i ? null : i);
+            }}>
               <span css={kindStyle}>{job.kind || 'new job'}</span>
               <span css={job.tenant ? tenantStyle : metaStyle}>{job.tenant || 'every'}{job.service ? ` · ${job.service}` : ''}</span>
               <span css={chipsStyle}>
