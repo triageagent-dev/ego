@@ -537,6 +537,8 @@ type SessionStore struct {
 	// pendingRoots maps a trace ID to its root span's name, for
 	// FillUsageKinds at the next flush. Touched with mu held.
 	pendingRoots map[string]string
+	// runsRetention is SessionLimits.RunsRetention.
+	runsRetention time.Duration
 	// usageRetention bounds the ledger; lastUsagePrune rate-limits the
 	// prune to once a day.
 	usageRetention time.Duration
@@ -639,6 +641,9 @@ const (
 	// DefaultSampledRetention keeps the sessions the online evaluation scored, the samples a look at a score or a
 	// finding needs, after the rest are gone.
 	DefaultSampledRetention = 30 * 24 * time.Hour
+	// DefaultRunsRetention matches how long the online scores and the token usage are kept: a run older than that
+	// has neither left, and online scoring opens a run an hour for each tenant and kind it scores.
+	DefaultRunsRetention = 90 * 24 * time.Hour
 	// DefaultContentMaxChars is the most characters kept of one text in a span received: a message, a tool's
 	// arguments or result.
 	DefaultContentMaxChars = 16384
@@ -657,6 +662,8 @@ type SessionLimits struct {
 	// SampledRetention keeps a session the online evaluation scored this long; at or under Retention it changes
 	// nothing.
 	SampledRetention time.Duration
+	// RunsRetention deletes evaluation runs and their results this long after they were made; 0 keeps them forever.
+	RunsRetention time.Duration
 	// ArchiveAlertPercent is the free space, in percent of the archive's volume, below which ego warns that the
 	// volume is running out; 0 means DefaultArchiveAlertPercent.
 	ArchiveAlertPercent float64
@@ -728,6 +735,7 @@ func NewSessionStoreWithArchive(hub *sseHub, store *SQLiteStore, limits SessionL
 	s.maxMemoryBytes = int64(limits.MemoryMB) << 20
 	s.sessionRetention = limits.Retention
 	s.sampledRetention = limits.SampledRetention
+	s.runsRetention = limits.RunsRetention
 	s.contentLimits = otlp.ContentLimits{Text: limits.ContentMaxChars, Instructions: limits.InstructionsMaxChars}
 	if limits.UsageTenantAttr != "" {
 		s.usageTenantAttr = limits.UsageTenantAttr
@@ -1265,6 +1273,14 @@ func (s *SessionStore) pruneSessions() {
 	// Documents nothing refers to go whatever the retention: keeping every session is not keeping what was dropped.
 	if err := s.store.PruneEvidence(s.now()); err != nil {
 		logx.Errorf("evidence: prune failed: %v", err)
+	}
+	// Before the sessions: keeping every session says nothing of the runs.
+	if s.runsRetention > 0 {
+		if n, err := s.store.PruneRuns(time.Now().Add(-s.runsRetention)); err != nil {
+			logx.Errorf("run history: prune failed: %v", err)
+		} else if n > 0 {
+			logx.Infof("run history: pruned %d run(s) older than %s", n, s.runsRetention)
+		}
 	}
 	if s.sessionRetention <= 0 {
 		return

@@ -48,6 +48,10 @@ type GitHubOAuthConfig struct {
 	MCPSignInTTL time.Duration
 	// MCPRedirectURIs are the https callbacks hosted MCP clients may use (none by default).
 	MCPRedirectURIs []string
+	// name is empty for the default sign-in and the path segment of a further one; more lists the further ones, on
+	// the default only (signins.go).
+	name string
+	more []GitHubSignIn
 	// pins refuses a login that now belongs to another GitHub account than the one first seen (identitypin.go).
 	pins *identityPins
 }
@@ -124,6 +128,9 @@ func (c *GitHubOAuthConfig) clientSecret() string {
 }
 
 func (c *GitHubOAuthConfig) callbackURL() string {
+	if c.name != "" {
+		return c.PublicURL + "/auth/callback/" + c.name
+	}
 	return c.PublicURL + "/auth/callback"
 }
 

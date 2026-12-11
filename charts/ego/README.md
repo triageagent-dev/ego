@@ -53,6 +53,26 @@ httpRoute:                # Gateway API; the UI is served under /evals, "/" redi
   # redirectScheme: https  # when TLS ends in front of the gateway (a load balancer): keeps "/" from redirecting to http
 ```
 
+### A second org
+
+An enterprise's managed GitHub accounts cannot join an org outside the enterprise. Give that org its own OAuth App
+(callback `<publicUrl>/auth/callback/<name>`) and list it under `auth.githubSignIns`; `/auth/login` then shows one
+button per sign-in:
+
+```yaml
+auth:
+  githubSignIns:
+    - name: acme
+      org: acme-enterprise
+      label: GitHub (Acme)
+      clientId: <OAuth app client id>
+      secret: ego-github-oauth-acme      # Secret with GITHUB_CLIENT_SECRET
+```
+
+It needs `defaultRole: none`: a person gets only what a role binding grants, whichever button they use. Their teams
+are those of the org they last signed in with. Removing a sign-in does not end sessions already open: a browser session lasts up to
+`sessionTTL` and an MCP client's sign-in up to 24h more; revoke them to end them sooner.
+
 Create the Secrets first, for example:
 
 ```bash

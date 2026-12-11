@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { css } from '@emotion/react';
-import { Button, Checkbox, Input, Modal, Popconfirm, Select, Table, Tabs } from 'antd';
+import { Button, Checkbox, Input, Modal, Popconfirm, Select, Table } from 'antd';
 import { Check, Copy } from 'lucide-react';
 import { createSender, deleteSender, getAdminOverview, listApiTokens, mintApiToken, mintSenderToken, revokeApiToken, revokeSenderToken } from '../../api/client';
 import type { AdminOverview, AdminSender, AdminTenant, ListedApiToken } from '../../lib/types';
+import { store, stored } from '../../lib/stored';
 import { PageTitle } from '../shell/PageTitle';
+import { Card, Figure, PageTabs } from './parts';
 import { RANGES, storedHours, storeHours, TenantTrends } from './TenantTrends';
 import { pageStyle, subtitleStyle, titleStyle } from '../ui/page';
 
@@ -26,6 +28,12 @@ function ago(ms?: number): string {
 }
 
 const day = (iso: string) => iso.slice(0, 10);
+
+type AdminTab = 'tenants' | 'keys' | 'tokens';
+const ADMIN_TABS: AdminTab[] = ['tenants', 'keys', 'tokens'];
+const TAB_KEY = 'ego.admin.tab';
+const PAGE_SIZES = [15, 30, 100];
+const PAGE_SIZE_KEY = 'ego.admin.pageSize';
 
 /** What a mint leaves on screen: an ingest token (a sender) or an API token (a name, a role and its tenants). */
 type Minted =
@@ -181,29 +189,63 @@ const TenantsTab: React.FC<{ data: AdminOverview; hours: number; onHours: (hours
   const [picked, setPicked] = useState<string | null>(null);
   const selected = rows.some((t) => t.key === picked) ? picked : null;
 
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(() => PAGE_SIZES.find((n) => n === Number(stored(PAGE_SIZE_KEY))) ?? PAGE_SIZES[0]);
+  // A narrowed list starts at its first page again.
+  const narrow = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setPage(1);
+  };
+
+  const sum = (pick: (t: AdminTenant) => number) => data.tenants.reduce((n, t) => n + pick(t), 0);
+  const window = `last ${RANGES.find((r) => r.hours === hours)?.label ?? `${hours}h`}`;
+  const calls = sum((t) => t.calls);
+  const errors = sum((t) => t.errors);
+
   return (
     <>
-      <p css={hintStyle}>Every tenant the server knows, with its LLM calls in the last {RANGES.find((r) => r.hours === hours)?.label ?? `${hours}h`}, the range of the chart. Click a column to sort, a row to pick its line.</p>
-      <div css={filterBarStyle}>
-        <Input.Search allowClear placeholder="search name, sender or tenant" value={query} onChange={(e) => setQuery(e.target.value)} style={{ maxWidth: 320 }} />
-        <Select allowClear placeholder="all senders" value={sender} onChange={setSender} style={{ minWidth: 170 }} options={senders.map((x) => ({ value: x, label: x }))} />
-        <Checkbox checked={withTraffic} onChange={(e) => setWithTraffic(e.target.checked)}>
-          with calls in the window
-        </Checkbox>
-        <span css={noteStyle}>
-          {rows.length === data.tenants.length ? `${rows.length} tenants` : `${rows.length} of ${data.tenants.length}`}
-        </span>
+      <div css={figuresStyle}>
+        <Figure name="Tenants" value={String(data.tenants.length)} note={`${data.tenants.filter((t) => t.calls > 0).length} with calls in the ${window}`} />
+        <Figure name="Calls" value={short(calls)} note={window} />
+        <Figure name="Tokens" value={short(sum((t) => t.inputTokens + t.outputTokens))} note={`${short(sum((t) => t.inputTokens))} in · ${short(sum((t) => t.outputTokens))} out`} />
+        <Figure name="Failed calls" value={short(errors)} note={calls ? `${((errors / calls) * 100).toFixed(1)}% of calls` : window} bad={errors > 0} />
       </div>
       <TenantTrends tenants={rows} hours={hours} onHours={onHours} onColors={setColors} selected={selected} />
-      <Table<AdminTenant>
-        size="small"
-        rowKey="key"
-        pagination={false}
-        dataSource={rows}
-        showSorterTooltip={false}
-        css={pickableRowsStyle}
-        rowClassName={(t) => (t.key === selected ? 'picked' : '')}
-        onRow={(t) => ({ onClick: () => setPicked(t.key === selected ? null : t.key), title: colors.has(t.key) ? 'click to pick its line in the chart' : undefined })}
+      <Card
+        title={rows.length === data.tenants.length ? `Tenants (${rows.length})` : `Tenants (${rows.length} of ${data.tenants.length})`}
+        hint="Click a column to sort, a row to pick its line in the chart."
+        aside={
+          <div css={filtersStyle}>
+            <Input.Search allowClear placeholder="search name, sender or tenant" value={query} onChange={(e) => narrow(setQuery)(e.target.value)} style={{ width: 260 }} />
+            <Select allowClear placeholder="all senders" value={sender} onChange={narrow(setSender)} style={{ minWidth: 150 }} options={senders.map((x) => ({ value: x, label: x }))} />
+            <Checkbox checked={withTraffic} onChange={(e) => narrow(setWithTraffic)(e.target.checked)}>
+              with calls
+            </Checkbox>
+          </div>
+        }
+      >
+        <Table<AdminTenant>
+          size="small"
+          rowKey="key"
+          scroll={{ x: 'max-content' }}
+          pagination={{
+            current: page,
+            pageSize,
+            pageSizeOptions: PAGE_SIZES,
+            showSizeChanger: rows.length > PAGE_SIZES[0],
+            hideOnSinglePage: rows.length <= PAGE_SIZES[0],
+            showTotal: (total, [from, to]) => `${from}–${to} of ${total}`,
+            onChange: (next, size) => {
+              setPage(size === pageSize ? next : 1);
+              setPageSize(size);
+              store(PAGE_SIZE_KEY, String(size));
+            },
+          }}
+          dataSource={rows}
+          showSorterTooltip={false}
+          css={pickableRowsStyle}
+          rowClassName={(t) => (t.key === selected ? 'picked' : '')}
+          onRow={(t) => ({ onClick: () => setPicked(t.key === selected ? null : t.key), title: colors.has(t.key) ? 'click to pick its line in the chart' : undefined })}
         columns={[
           {
             title: 'tenant',
@@ -220,13 +262,14 @@ const TenantsTab: React.FC<{ data: AdminOverview; hours: number; onHours: (hours
           },
           { title: 'sessions', dataIndex: 'sessions', align: 'right', sorter: byNumber((t) => t.sessions) },
           { title: 'calls', dataIndex: 'calls', align: 'right', sorter: byNumber((t) => t.calls), defaultSortOrder: 'descend', render: (n: number) => short(n) },
-          { title: 'errors', dataIndex: 'errors', align: 'right', sorter: byNumber((t) => t.errors), render: (n: number) => (n ? short(n) : '-') },
+          { title: 'errors', dataIndex: 'errors', align: 'right', sorter: byNumber((t) => t.errors), render: (n: number) => (n ? <span css={badStyle}>{short(n)}</span> : '-') },
           { title: 'tokens in', dataIndex: 'inputTokens', align: 'right', sorter: byNumber((t) => t.inputTokens), render: (n: number) => short(n) },
           { title: 'tokens out', dataIndex: 'outputTokens', align: 'right', sorter: byNumber((t) => t.outputTokens), render: (n: number) => short(n) },
           { title: 'last call', dataIndex: 'lastCall', align: 'right', sorter: byNumber((t) => t.lastCall ?? 0), render: (n?: number) => ago(n) },
           { title: 'keys', dataIndex: 'tokens', align: 'right', sorter: byNumber((t) => t.tokens), render: (n: number) => n || '-' },
         ]}
-      />
+        />
+      </Card>
     </>
   );
 };
@@ -293,7 +336,7 @@ const NewApiToken: React.FC<{ onDone: (m: Minted) => void; onCancel: () => void 
 };
 
 /** The API tokens admins minted: who minted each, what it reads, and Revoke. A token minted on the command line is not here. */
-const ApiTokens: React.FC<{ onError: (e: string) => void }> = ({ onError }) => {
+const ApiTokens: React.FC<{ onError: (e: string) => void; onMint: () => void }> = ({ onError, onMint }) => {
   const [rows, setRows] = useState<ListedApiToken[] | null>(null);
   const load = useCallback(async () => {
     try {
@@ -307,11 +350,11 @@ const ApiTokens: React.FC<{ onError: (e: string) => void }> = ({ onError }) => {
   }, [load]);
   const date = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
   return (
-    <section css={senderStyle}>
-      <header css={senderHeadStyle}>
-        <span>API tokens</span>
-        <span css={noteStyle}>minted here or over MCP; revoking a person also revokes the tokens they minted</span>
-      </header>
+    <Card
+      title="API tokens"
+      hint="For services that read the REST API. Revoking a person also revokes the tokens they minted."
+      aside={<Button type="primary" size="small" onClick={onMint}>Mint API token</Button>}
+    >
       {rows === null ? null : rows.length === 0 ? (
         <div css={noteStyle}>No API token.</div>
       ) : (
@@ -355,17 +398,40 @@ const ApiTokens: React.FC<{ onError: (e: string) => void }> = ({ onError }) => {
           ]}
         />
       )}
-    </section>
+    </Card>
+  );
+};
+
+/** The API tokens tab: the list, and the dialogs that mint one and show it once. */
+const ApiTokensTab: React.FC = () => {
+  const [minting, setMinting] = useState(false);
+  const [minted, setMinted] = useState<Minted | null>(null);
+  const [error, setError] = useState('');
+  const [version, setVersion] = useState(0);
+  return (
+    <>
+      {error && <div css={errorStyle}>{error}</div>}
+      <ApiTokens key={version} onError={setError} onMint={() => setMinting(true)} />
+      {minting && (
+        <NewApiToken
+          onCancel={() => setMinting(false)}
+          onDone={(m) => {
+            setMinting(false);
+            setMinted(m);
+            setVersion((n) => n + 1);
+          }}
+        />
+      )}
+      <MintedToken key={minted?.token} minted={minted} onClose={() => setMinted(null)} />
+    </>
   );
 };
 
 const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, reload }) => {
   const [newKeyFor, setNewKeyFor] = useState<string | null>(null);
-  const [newApiToken, setNewApiToken] = useState(false);
   const [minted, setMinted] = useState<Minted | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [apiTokensShown, setApiTokensShown] = useState(0);
 
   const run = async (action: () => Promise<void>) => {
     setError('');
@@ -385,17 +451,13 @@ const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, 
     .filter((s) => !q || s.id.toLowerCase().includes(q) || s.tokens.length > 0);
   return (
     <>
-      <div css={toolbarStyle}>
-        <p css={hintStyle}>A key is how a sender's traces are let in. A key bound to a tenant puts everything it sends in that tenant.</p>
-        <div css={{ display: 'flex', gap: 8 }}>
-          <Button size="small" onClick={() => setNewApiToken(true)}>Mint API token</Button>
-          <Button type="primary" size="small" onClick={() => setNewKeyFor('')}>New key</Button>
-        </div>
-      </div>
       <div css={filterBarStyle}>
         <Input.Search allowClear placeholder="search sender, label or tenant" value={query} onChange={(e) => setQuery(e.target.value)} style={{ maxWidth: 320 }} />
         <span css={noteStyle}>{shown.length === data.senders.length ? `${shown.length} senders` : `${shown.length} of ${data.senders.length}`}</span>
+        <span css={{ flex: 1 }} />
+        <Button type="primary" size="small" onClick={() => setNewKeyFor('')}>New key</Button>
       </div>
+      <p css={hintStyle}>A key lets a sender's traces in. A key bound to a tenant puts everything it sends in that tenant.</p>
       {error && <div css={errorStyle}>{error}</div>}
       {data.senders.length === 0 && <div css={noteStyle}>No sender yet.</div>}
       {shown.map((s: AdminSender) => (
@@ -448,17 +510,6 @@ const KeysTab: React.FC<{ data: AdminOverview; reload: () => void }> = ({ data, 
           }}
         />
       )}
-      <ApiTokens key={apiTokensShown} onError={setError} />
-      {newApiToken && (
-        <NewApiToken
-          onCancel={() => setNewApiToken(false)}
-          onDone={(m) => {
-            setNewApiToken(false);
-            setMinted(m);
-            setApiTokensShown((n) => n + 1);
-          }}
-        />
-      )}
       <MintedToken key={minted?.token} minted={minted} onClose={() => setMinted(null)} />
     </>
   );
@@ -493,30 +544,72 @@ export const AdminView: React.FC = () => {
     void load();
   }, [load]);
 
+  const [tab, setTabState] = useState<AdminTab>(() => ADMIN_TABS.find((k) => k === stored(TAB_KEY)) ?? 'tenants');
+  const setTab = (t: AdminTab) => {
+    setTabState(t);
+    store(TAB_KEY, t);
+  };
+  const keys = data?.senders.reduce((n, s) => n + s.tokens.length, 0);
+
   return (
     <div css={pageStyle}>
-      <PageTitle>
-        <h1 css={titleStyle}>admin</h1>
-        <p css={subtitleStyle}>every tenant with its figures, and the keys that let a sender's traces in</p>
-      </PageTitle>
+      <header css={headerRowStyle}>
+        <PageTitle>
+          <h1 css={titleStyle}>admin</h1>
+          <p css={subtitleStyle}>every tenant with its figures, and the keys that let a sender's traces in</p>
+        </PageTitle>
+        <PageTabs<AdminTab>
+          tab={tab}
+          onPick={setTab}
+          tabs={[
+            ['tenants', data ? `Tenants ${data.tenants.length}` : 'Tenants'],
+            ['keys', keys === undefined ? 'Keys' : `Keys ${keys}`],
+            ['tokens', 'API tokens'],
+          ]}
+        />
+      </header>
       <div css={bodyStyle}>
         {error && <div css={errorStyle}>{error}</div>}
         {data === null && !error && <div css={noteStyle}>Loading…</div>}
-        {data && (
-          <Tabs
-            items={[
-              { key: 'tenants', label: `tenants (${data.tenants.length})`, children: <TenantsTab data={data} hours={hours} onHours={setHours} /> },
-              { key: 'keys', label: `keys (${data.senders.reduce((n, s) => n + s.tokens.length, 0)})`, children: <KeysTab data={data} reload={() => void load()} /> },
-            ]}
-          />
-        )}
+        {data && tab === 'tenants' && <TenantsTab data={data} hours={hours} onHours={setHours} />}
+        {data && tab === 'keys' && <KeysTab data={data} reload={() => void load()} />}
+        {data && tab === 'tokens' && <ApiTokensTab />}
       </div>
     </div>
   );
 };
 
 const bodyStyle = css`
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   max-width: 1100px;
+`;
+
+const headerRowStyle = css`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+`;
+
+const figuresStyle = css`
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+`;
+
+const filtersStyle = css`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+`;
+
+const badStyle = css`
+  color: var(--status-failure);
 `;
 
 const hintStyle = css`
@@ -548,13 +641,6 @@ const filterBarStyle = css`
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
-`;
-
-const toolbarStyle = css`
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
 `;
 
 const senderStyle = css`

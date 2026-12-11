@@ -8,6 +8,7 @@ import { listRuns, StorageUnavailableError } from '../../api/client';
 import { useLiveData } from '../../lib/connection';
 import { useSelectedTenant } from '../../lib/tenant';
 import {
+  hasErrors,
   groupRuns,
   metricNamesAcross,
   passRate,
@@ -90,6 +91,10 @@ export const RunsView: React.FC = () => {
     return groups.find(g => g.group.key === selectedGroup)?.runs ?? [];
   }, [runs, groups, selectedGroup]);
 
+  // The table can be narrowed to the runs that went wrong; the tiles and charts stay on all of them.
+  const [onlyErrors, setOnlyErrors] = useState(false);
+  const errorRuns = useMemo(() => selectedRuns.filter(hasErrors), [selectedRuns]);
+
   const trendRuns = useMemo(() => sortByCreatedAsc(selectedRuns), [selectedRuns]);
 
   const stats = useMemo(() => {
@@ -123,6 +128,16 @@ export const RunsView: React.FC = () => {
               options={[
                 { value: 'evalSet', label: 'Eval set' },
                 { value: 'agent', label: 'Agent' },
+              ]}
+            />
+          )}
+          {runs.length > 0 && (
+            <Segmented<boolean>
+              value={onlyErrors}
+              onChange={setOnlyErrors}
+              options={[
+                { value: false, label: 'All runs' },
+                { value: true, label: `With errors (${errorRuns.length})` },
               ]}
             />
           )}
@@ -196,7 +211,8 @@ export const RunsView: React.FC = () => {
             <PerMetricTrendChart runs={trendRuns} />
           </div>
 
-          <RunsHistoryTable runs={selectedRuns} onSelectRun={setDetailRunId} />
+          {/* Keyed so that narrowing the list starts at its first page. */}
+          <RunsHistoryTable key={String(onlyErrors)} runs={onlyErrors ? errorRuns : selectedRuns} onSelectRun={setDetailRunId} />
         </>
       )}
     </div>

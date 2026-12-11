@@ -10,6 +10,8 @@ import (
 )
 
 var wsUpgrader = websocket.Upgrader{
+	// The live feed carries the spans' texts, which shrink several times.
+	EnableCompression: true,
 	// Cross-origin upgrades are refused by originGuard, which wraps every route on the main listener; a
 	// same-origin check here would only duplicate it and could reject requests behind a gateway that rewrites Host.
 	CheckOrigin: func(r *http.Request) bool { return true },

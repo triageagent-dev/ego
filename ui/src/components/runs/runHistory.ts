@@ -71,6 +71,11 @@ export function groupRuns(runs: Run[], groupBy: GroupBy = 'evalSet'): GroupedRun
 // the denominator so a config that only errors doesn't read as 0% quality.
 // Returns null when nothing was decided, so trend lines render a gap rather
 // than a misleading zero.
+/** Whether a run went wrong: it failed whole, or some of its results errored. */
+export function hasErrors(run: Run): boolean {
+  return run.status === 'failed' || (run.summary?.result_counts?.errored ?? 0) > 0;
+}
+
 export function passRate(run: Run): number | null {
   const counts = run.summary?.result_counts;
   if (!counts) return null;

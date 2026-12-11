@@ -43,7 +43,9 @@ What ego supports today, and what it does not.
 - Caps and limits, read only (`GET /api/usage/limits`, `usagelimits.go`): the interactive evaluation's daily judge tokens, concurrency and per-request bounds (a member also holds at most 2 evaluations at a time and starts at most 10 a minute, `evalguard.go`, and those two, plus a `weight` (its tokens count that many times against the daily budget and a member's share) and a `dailyTokens` cap for each judge model, are set one of two ways (`evallimits.go`): from a JSON file (`--eval-limits-file`, which the Helm chart always sets from the value `evalLimits`, so on Kubernetes git is the only source, the settings page shows them read only and `PUT`/`DELETE /api/admin/eval-limits` answer 409), or, without the file (a local run), by an admin on the settings page (`GET/PUT/DELETE /api/admin/eval-limits`, saved in `online_state`, applied at once, read at start); an admin is not held to the member limits, only to a model's cap; `listedModelsOnly` lets a member name only the judge models listed by name, an admin any), the online budget (not for tenant- or agent-limited roles), and the session and usage retention, each with what is used where it is counted. The UI shows them on the settings page (account menu), beside the evaluation defaults (judge model, pass threshold, trajectory match type) it keeps per browser.
 - Persistence with `--session-db` (SQLite): sessions, runs, eval sets, role bindings; bounded memory
   (`--session-memory` by count, `--session-memory-mb` by the estimated size of the spans' attributes) and retention (`--session-retention`, default 7 days; a session the online evaluation scored, and the segment
-  before a scored segment, stay for `--sampled-retention`, default 30 days, unless `--keep-sampled=false`).
+  before a scored segment, stay for `--sampled-retention`, default 30 days, unless `--keep-sampled=false`). Evaluation
+  runs are deleted after `--runs-retention`, default 90 days.
+- The API's JSON answers to a GET and the live feed's websocket are compressed.
 - Secrets come from files only (`--session-secret-file`, `--github-client-secret-file`, `--otlp-token-file`, `ego mcp
   --session-token-file`, `ego auth mint-token --secret-file`, `ego run --judge-api-key-file`/`--jev-api-key-file`,
   `EGO_DECISION_API_KEY_FILE`, a sink's `urlFile`); the chart mounts each Secret as a read-only file. The old secret
@@ -75,7 +77,9 @@ What ego supports today, and what it does not.
   (`mintAPIToken`) with the server's session secret. An admin token is refused (400): that stays on `ego auth mint-token`,
   which also still mints delegate tokens and tokens for every tenant. The token is in the answer once, never stored or logged; the
   audit line `apitoken.mint` names who minted what and the token's id. Without `--session-secret-file` the route answers 503.
-- GitHub OAuth restricted to an org, signed session cookies, bearer tokens from `ego auth mint-token`, or, on `/mcp` only, a raw
+- GitHub OAuth restricted to an org, with further orgs, each with its own OAuth App, added by `--github-sign-in` (chart:
+  `auth.githubSignIns`; needs `--default-role none`; raw GitHub tokens stay limited to `--github-org`; removing one does
+  not end sessions already open), signed session cookies, bearer tokens from `ego auth mint-token`, or, on `/mcp` only, a raw
   GitHub token validated against org membership. A source whose GitHub tokens or ingest tokens keep being refused (30 in a
   minute) gets no more lookups for the rest of the minute; behind a gateway, `--trusted-proxies` (chart `trustedProxies`)
   names the gateways whose `X-Forwarded-For` tells the client apart, otherwise every client behind it shares one count.

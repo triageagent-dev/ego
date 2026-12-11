@@ -127,7 +127,7 @@ func usage() {
 
 Usage:
   ego run <trace-file>... --eval-set <path> -m <metric> [-m <metric>...] [flags]
-  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
+  ego serve [--addr :8001] [--otlp-addr :4318] [--otlp-grpc-addr :4317] [--health-addr :9090] [--session-db path] [--session-memory n] [--session-memory-mb n] [--session-retention 168h] [--keep-sampled] [--sampled-retention 720h] [--runs-retention 2160h] [--clip-content] [--content-max-chars 16384] [--instructions-max-chars 2048] [--archive-alert-percent 10] [--segment-idle 30m] [--segment-max-spans n] [--segment-max-age 6h] [--usage-tenant-attr key] [--session-secret-file path] [--github-client-secret-file path] [--github-sign-in name=…,org=…,client-id=…,client-secret-file=…] [--otlp-token-file path] [--eval-daily-tokens n] [--no-auth] [--audit-log] [--github-tokens] [--session-ttl 8h] [--log-level info]
                    [--admin-github-users user1,user2] [--default-role member]
   ego auth mint-token --name <label> [--ttl-days 90] [--secret-file path]
   ego mcp [--server-url http://localhost:8001] [--session-token-file path] [--trace-dir dir] [--admin-tools]
@@ -471,6 +471,8 @@ func serveCmd(args []string) error {
 		"keep the sessions the online evaluation scored for --sampled-retention after --session-retention removed the rest; false removes every session at --session-retention; falls back to EGO_KEEP_SAMPLED")
 	sampledRetention := fs.Duration("sampled-retention", envDurationOrDefault("SAMPLED_RETENTION", api.DefaultSampledRetention),
 		"keep a session the online evaluation scored this long, after --session-retention removed the rest, so a score or finding can be looked into with its whole session (at or under --session-retention changes nothing); falls back to EGO_SAMPLED_RETENTION")
+	runsRetention := fs.Duration("runs-retention", envDurationOrDefault("RUNS_RETENTION", api.DefaultRunsRetention),
+		"delete evaluation runs and their results this long after they were made, once a day (0 = keep forever); falls back to EGO_RUNS_RETENTION")
 	clipContent := fs.Bool("clip-content", envBoolOrDefault("CLIP_CONTENT", true),
 		"cut the long texts of a span received to --content-max-chars and --instructions-max-chars before it is stored; false stores every span whole; falls back to EGO_CLIP_CONTENT")
 	contentMaxChars := fs.Int("content-max-chars", envIntOrDefault("CONTENT_MAX_CHARS", api.DefaultContentMaxChars),
@@ -507,6 +509,10 @@ func serveCmd(args []string) error {
 		"how long an MCP client's sign-in lasts at most before the person signs in again (1h to 720h); it renews only for 24h after the person's last browser sign-in, which reads their org membership and teams again; falls back to EGO_MCP_SIGNIN_TTL")
 	mcpRedirectURIs := fs.String("mcp-redirect-uris", env("MCP_REDIRECT_URIS"),
 		"comma-separated https callbacks of hosted MCP clients that may sign in, compared exactly (default: none). Apps on the person's own device may always sign in; falls back to EGO_MCP_REDIRECT_URIS")
+	var signInSpecs []string
+	fs.Func("github-sign-in",
+		"one more GitHub sign-in, for another org with its own OAuth App, as name=<path word>,org=<org>,client-secret-file=<path> and client-id=<id> or client-id-file=<path>, with label=<button text> if wanted; repeatable. Its callback is <public-url>/auth/callback/<name>.",
+		func(v string) error { signInSpecs = append(signInSpecs, v); return nil })
 	auditLog := fs.Bool("audit-log", envBool("AUDIT_LOG"),
 		"log the GitHub user name of every sign-in and refused sign-in; off by default so the log carries no user names; falls back to EGO_AUDIT_LOG=true")
 	onlineConfig := fs.String("online-config", env("ONLINE_CONFIG"),
@@ -569,6 +575,15 @@ func serveCmd(args []string) error {
 			githubOAuth.MCPRedirectURIs = strings.Split(v, ",")
 		}
 	}
+	for _, spec := range signInSpecs {
+		signIn, err := parseSignIn(spec)
+		if err != nil {
+			return fmt.Errorf("--github-sign-in: %w", err)
+		}
+		if err := githubOAuth.AddSignIn(signIn); err != nil {
+			return fmt.Errorf("--github-sign-in: %w", err)
+		}
+	}
 	if githubOAuth != nil && (*defaultRole == "member" || *defaultRole == "admin") {
 		logx.Warnf("every org member gets the %s role without a binding; set --default-role viewer or none and bind roles to users and teams to narrow it", *defaultRole)
 	}
@@ -585,7 +600,7 @@ func serveCmd(args []string) error {
 		*contentMaxChars, *instructionsMaxChars = 0, 0
 	}
 	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, sessionSecret, githubOAuth, adminUsers, *defaultRole,
-		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
+		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, RunsRetention: *runsRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
 			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
 			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, api.NewSecretFile(*otlpTokenFile, otlpToken, api.ValidOTLPToken), api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
 }

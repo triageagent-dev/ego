@@ -154,6 +154,9 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		if err != nil {
 			return fmt.Errorf("default role: %w", err)
 		}
+		if err := githubOAuth.checkDefaultRole(role); err != nil {
+			return err
+		}
 		roleStore, err = NewRoleStore(archive, role, adminGitHubUsers)
 		if err != nil {
 			return fmt.Errorf("opening role store: %w", err)
@@ -325,8 +328,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	topMux.HandleFunc("/api/health", healthFor(store))
 	topMux.HandleFunc("/auth/me", authMeHandler(sessionSecret, ghTokens, revoked, roleStore, roleOrg))
 	if githubOAuth != nil {
-		topMux.HandleFunc("/auth/login", authLoginHandler(githubOAuth))
-		topMux.HandleFunc("/auth/callback", authCallbackHandler(githubOAuth, roleStore))
+		registerSignIns(topMux, githubOAuth, roleStore)
 		topMux.HandleFunc("/auth/logout", authLogoutHandler(sessionSecret, revoked))
 		topMux.HandleFunc("/auth/signed-out", signedOutHandler)
 		logx.Infof("independent GitHub OAuth enabled for %s: org=%q, callback=%q", addr, githubOAuth.Org, githubOAuth.callbackURL())
@@ -368,7 +370,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		if sessionSecret != "" {
 			guard = signedInOriginGuard
 		}
-		var handler http.Handler = securityHeaders(guard(publicHost, topMux))
+		var handler http.Handler = securityHeaders(guard(publicHost, compressAPI(topMux)))
 		// With no login on a loopback address every caller is an admin; a page on another domain that rebinds its name
 		// to 127.0.0.1 would pass the origin check, so only a loopback name is answered.
 		if sessionSecret == "" && listensOnLoopback(addr) {

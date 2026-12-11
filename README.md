@@ -347,7 +347,8 @@ ego serve --session-db ego.db
 
 Only the newest `--session-memory` completed sessions (default 200) stay in memory, and no more than `--session-memory-mb` megabytes of them (default 256, an estimate from the spans' attributes); older ones load on demand.
 `--session-retention` (default 7 days) deletes stale sessions daily. A session the online evaluation scored is a
-sample and stays for `--sampled-retention` (default 30 days) unless `--keep-sampled=false`. Before a span is stored,
+sample and stays for `--sampled-retention` (default 30 days) unless `--keep-sampled=false`. Evaluation runs and
+their results are deleted after `--runs-retention` (default 90 days). Before a span is stored,
 `--clip-content` (on by default) cuts each long text to `--content-max-chars` (16384) and a model's instructions and
 tool definitions, which every model call repeats, to `--instructions-max-chars` (2048); a JSON text is cut inside and
 stays valid JSON (one still over four times the limit loses the middle of its longest array), and the cut text
@@ -519,7 +520,9 @@ By default `serve` listens on loopback only. Without `--session-secret-file` it 
 everyone who could reach it would be an admin; `--no-auth` (`EGO_NO_AUTH=true`) says that is intended (the chart passes
 it when `auth.enabled` is false). A secret must be at least 32 bytes, and an empty one counts as none. With `--session-secret-file`, `--github-client-id`,
 `--github-client-secret-file`, `--github-org` and `--public-url` it requires GitHub OAuth, restricted to members of
-the org. `/api/health` is never gated.
+the org. A further org with its own OAuth App is added with `--github-sign-in` (repeatable), for example an
+enterprise's managed accounts, which cannot join the first: its callback is `<public-url>/auth/callback/<name>`, and
+the sign-in page then shows one button per org. It needs `--default-role none`. Raw GitHub tokens (`--github-tokens`) stay limited to `--github-org`. `/api/health` is never gated.
 
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
 `--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as
@@ -625,6 +628,7 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_SESSION_MEMORY_MB` | `--session-memory-mb` | Estimated megabytes of completed sessions kept in memory (default 256, 0 = no cap) |
 | `EGO_SESSION_RETENTION` | `--session-retention` | Delete sessions older than this (default `168h`) |
 | `EGO_KEEP_SAMPLED`, `EGO_SAMPLED_RETENTION` | `--keep-sampled`, `--sampled-retention` | Keep scored sessions longer (default on, `720h`) |
+| `EGO_RUNS_RETENTION` | `--runs-retention` | Delete evaluation runs older than this (default `2160h`, 0 = never) |
 | `EGO_CLIP_CONTENT`, `EGO_CONTENT_MAX_CHARS`, `EGO_INSTRUCTIONS_MAX_CHARS` | `--clip-content`, `--content-max-chars`, `--instructions-max-chars` | Cut long span texts before they are stored (default on, 16384, 2048) |
 | `EGO_SESSION_SECRET_FILE` | `--session-secret-file` | Signs session cookies and tokens; enables auth |
 | `EGO_GITHUB_CLIENT_ID`, `EGO_GITHUB_CLIENT_SECRET_FILE`, `EGO_GITHUB_ORG`, `EGO_PUBLIC_URL` | `--github-*`, `--public-url` | GitHub OAuth |

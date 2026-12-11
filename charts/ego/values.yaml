@@ -53,6 +53,10 @@ persistence:
     enabled: true
     # -- How long a scored session is kept (Go duration)
     retention: 720h
+  # -- Delete evaluation runs and their results this long after they were
+  # made, daily (Go duration; "0" = keep forever). Online scoring opens a run
+  # an hour for each tenant and kind it scores.
+  runsRetention: 2160h
   # Long texts of a span (prompts, tool results) are cut before it is
   # stored; a judge reads the request, the answer and the head of the rest.
   clipContent:
@@ -130,6 +134,19 @@ auth:
     # on the person's own device may always sign in.
     redirectURIs: []
   githubOrg: ""
+  # -- More GitHub sign-ins, each for another org with its own OAuth App (--github-sign-in), e.g. an enterprise's
+  # managed accounts, which cannot join githubOrg. With any, /auth/login shows one button per sign-in. Each App's
+  # callback is <publicUrl>/auth/callback/<name>. A person is their GitHub login whichever sign-in admitted them, and
+  # their teams are those of the org they last signed in with. Needs defaultRole: none. Each entry:
+  #   name: acme                    # path word: lowercase letters, digits and dashes; not "github"
+  #   org: acme-enterprise          # only its active members may sign in this way
+  #   label: GitHub (Acme)          # no commas; button text after "Sign in with"; empty: GitHub (<org>)
+  #   clientId: <OAuth App client id>
+  #   secret: ego-github-oauth-acme # Secret with GITHUB_CLIENT_SECRET (without secretManager)
+  #   secretManager:                # Secret Manager secret names (with secretManager.enabled)
+  #     clientSecret: ego-github-oauth-acme-client-secret
+  #     clientId: ""                # when set, the client ID is read from it and clientId is not used
+  githubSignIns: []
   publicUrl: ""
   # -- Secret holding GITHUB_CLIENT_SECRET.
   githubClientSecret: ego-github-oauth

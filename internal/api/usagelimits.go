@@ -169,7 +169,10 @@ func usageLimits(store *SessionStore, online *OnlineEngine, info RoleInfo, now t
 			limitDTO{Key: "process.heap", Label: "Heap in use after the last collection", Group: "Storage", Limit: mem.HeapLimit, Used: counted(mem.HeapLive), Unit: "bytes",
 				Note: "Against the Go memory limit. The pod's own figure stays near the limit whatever is held."},
 			limitDTO{Key: "sessions.retention", Label: "Sessions are kept for", Group: "Storage", Limit: days(sessRet), Unit: "days"},
+			limitDTO{Key: "sessions.sampled_retention", Label: "Scored sessions are kept for", Group: "Storage", Limit: days(store.sampledKept()), Unit: "days"},
+			limitDTO{Key: "scores.retention", Label: "Scores and findings are kept for", Group: "Storage", Limit: days(onlineRetention), Unit: "days"},
 			limitDTO{Key: "usage.retention", Label: "Token usage is kept for", Group: "Storage", Limit: days(usageRet), Unit: "days"},
+			limitDTO{Key: "runs.retention", Label: "Evaluation runs are kept for", Group: "Storage", Limit: days(store.runsRetention), Unit: "days"},
 		)
 		// Sizes cover every tenant's data, so they are shown like the online budget: not to a limited role.
 		if st, ok := store.store.Storage(); ok && !info.Scoped() && !info.TenantScoped() {
@@ -192,4 +195,12 @@ func usageLimitsHandler(store *SessionStore, online *OnlineEngine) http.HandlerF
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": usageLimits(store, online, roleInfoOrOpen(r.Context()), time.Now()), "error": nil})
 	}
+}
+
+// sampledKept is how long a session the online evaluation scored is kept; 0 is for ever.
+func (s *SessionStore) sampledKept() time.Duration {
+	if s.sessionRetention <= 0 {
+		return 0
+	}
+	return max(s.sessionRetention, s.sampledRetention)
 }

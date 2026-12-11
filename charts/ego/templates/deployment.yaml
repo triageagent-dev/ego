@@ -116,11 +116,41 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if .Values.auth.enabled }}
+            {{- if and .Values.auth.githubSignIns (ne (.Values.auth.defaultRole | default "none") "none") }}
+            {{- fail "auth.githubSignIns needs auth.defaultRole: none (bind roles to users and teams instead)" }}
+            {{- end }}
+            {{- range .Values.auth.githubSignIns }}
+            {{- if contains "," (.label | default "") }}
+            {{- fail "auth.githubSignIns[].label must not contain a comma" }}
+            {{- end }}
+            {{- $dir := printf "/var/run/secrets/ego/signin/%s" .name }}
+            {{- $secretFile := printf "%s/GITHUB_CLIENT_SECRET" $dir }}
+            {{- $idFile := "" }}
+            {{- if $.Values.secretManager.enabled }}
+            {{- $secretFile = printf "/var/run/secrets/ego/sm/signin-%s-client-secret" .name }}
+            {{- if (.secretManager).clientId }}
+            {{- $idFile = printf "/var/run/secrets/ego/sm/signin-%s-client-id" .name }}
+            {{- end }}
+            {{- end }}
+            {{- $spec := list (printf "name=%s" (required "auth.githubSignIns[].name is required" .name)) (printf "org=%s" (required "auth.githubSignIns[].org is required" .org)) (printf "client-secret-file=%s" $secretFile) }}
+            {{- if $idFile }}
+            {{- $spec = append $spec (printf "client-id-file=%s" $idFile) }}
+            {{- else }}
+            {{- $spec = append $spec (printf "client-id=%s" (required "auth.githubSignIns[].clientId is required" .clientId)) }}
+            {{- end }}
+            {{- with .label }}
+            {{- $spec = append $spec (printf "label=%s" .) }}
+            {{- end }}
+            - {{ printf "--github-sign-in=%s" (join "," $spec) | quote }}
+            {{- end }}
+            {{- end }}
             - --session-memory={{ .Values.persistence.memorySessions }}
             - --session-memory-mb={{ .Values.persistence.memoryMB }}
             - --session-retention={{ .Values.persistence.retention }}
             - --keep-sampled={{ .Values.persistence.keepSampled.enabled }}
             - --sampled-retention={{ .Values.persistence.keepSampled.retention }}
+            - --runs-retention={{ .Values.persistence.runsRetention }}
             - --clip-content={{ .Values.persistence.clipContent.enabled }}
             - --content-max-chars={{ .Values.persistence.clipContent.maxChars }}
             - --instructions-max-chars={{ .Values.persistence.clipContent.instructionsMaxChars }}
@@ -275,6 +305,11 @@ spec:
             - name: session-secret
               mountPath: /var/run/secrets/ego/session
               readOnly: true
+            {{- range .Values.auth.githubSignIns }}
+            - name: signin-{{ .name }}
+              mountPath: /var/run/secrets/ego/signin/{{ .name }}
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if .Values.jevSecret }}
             - name: jev-key
@@ -370,6 +405,15 @@ spec:
             items:
               - key: SESSION_SECRET
                 path: SESSION_SECRET
+        {{- range .Values.auth.githubSignIns }}
+        - name: signin-{{ .name }}
+          secret:
+            secretName: {{ required "auth.githubSignIns[].secret is required without secretManager" .secret }}
+            defaultMode: 0440
+            items:
+              - key: GITHUB_CLIENT_SECRET
+                path: GITHUB_CLIENT_SECRET
+        {{- end }}
         {{- end }}
         {{- with .Values.jevSecret }}
         - name: jev-key
