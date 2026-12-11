@@ -1,5 +1,6 @@
 import { ConfigProvider, theme } from 'antd'
 import App from './App.tsx'
+import { SplashGate } from './components/shell/SplashGate'
 
 const t = {
   colorBgBase: '#1a1d24',
@@ -34,6 +35,7 @@ export function Root() {
       }}
     >
       <App />
+      <SplashGate />
     </ConfigProvider>
   )
 }
