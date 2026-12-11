@@ -1257,9 +1257,8 @@ func (s *SessionStore) keptSampledFor() time.Duration {
 	return max(s.sampledRetention, s.sessionRetention)
 }
 
-// pruneSessions deletes archived sessions older than sessionRetention, at
-// most once a day, drops them from memory too, and compacts the file when
-// anything was deleted.
+// pruneSessions deletes runs and archived sessions past their retention, at
+// most once a day, and compacts the file when that left enough of it free.
 func (s *SessionStore) pruneSessions() {
 	s.mu.Lock()
 	due := s.store != nil && time.Since(s.lastSessionPrune) >= 24*time.Hour
@@ -1275,15 +1274,42 @@ func (s *SessionStore) pruneSessions() {
 		logx.Errorf("evidence: prune failed: %v", err)
 	}
 	// Before the sessions: keeping every session says nothing of the runs.
+	var runs int64
 	if s.runsRetention > 0 {
-		if n, err := s.store.PruneRuns(time.Now().Add(-s.runsRetention)); err != nil {
+		n, err := s.store.PruneRuns(s.now().Add(-s.runsRetention))
+		if err != nil {
 			logx.Errorf("run history: prune failed: %v", err)
 		} else if n > 0 {
+			runs = n
 			logx.Infof("run history: pruned %d run(s) older than %s", n, s.runsRetention)
 		}
 	}
-	if s.sessionRetention <= 0 {
+	sessions := s.pruneOldSessions()
+	if sessions == 0 && runs == 0 {
 		return
+	}
+	// The pages a prune frees are reused by the rows that come next, so the file is rewritten only when a real share
+	// of it is free. A daily prune of a few sessions, or the one every start runs, used to rewrite the whole archive:
+	// minutes with the database held and hundreds of megabytes taken that the process kept afterwards.
+	free, err := s.store.FreeShare()
+	if err != nil {
+		logx.Warnf("session archive: reading the free share: %v", err)
+	}
+	if free < compactFreeShare {
+		logx.Infof("session archive: %.0f%% of the file is free, not compacted (under %.0f%%)", free*100, compactFreeShare*100)
+		return
+	}
+	if err := s.store.Compact(); err != nil {
+		logx.Errorf("session archive: compact failed: %v", err)
+		return
+	}
+	logx.Infof("session archive: compacted (%.0f%% of the file was free)", free*100)
+}
+
+// pruneOldSessions deletes the sessions past their retention, drops them from memory too and says how many went.
+func (s *SessionStore) pruneOldSessions() int {
+	if s.sessionRetention <= 0 {
+		return 0
 	}
 	cutoff := time.Now().Add(-s.sessionRetention)
 	sampledCutoff := cutoff
@@ -1293,11 +1319,10 @@ func (s *SessionStore) pruneSessions() {
 	ids, err := s.store.PruneSessions(cutoff, sampledCutoff)
 	if err != nil {
 		logx.Errorf("session archive: prune failed: %v", err)
-		return
+		return 0
 	}
-	n := len(ids)
-	if n == 0 {
-		return
+	if len(ids) == 0 {
+		return 0
 	}
 	s.mu.Lock()
 	for _, id := range ids {
@@ -1314,21 +1339,8 @@ func (s *SessionStore) pruneSessions() {
 	}
 	s.order = order
 	s.mu.Unlock()
-	// The pages a prune frees are reused by the rows that come next, so the file is rewritten only when a real share
-	// of it is free. A daily prune of a few sessions, or the one every start runs, used to rewrite the whole archive:
-	// minutes with the database held and hundreds of megabytes taken that the process kept afterwards.
-	free, err := s.store.FreeShare()
-	if err != nil {
-		logx.Warnf("session archive: reading the free share: %v", err)
-	}
-	if free < compactFreeShare {
-		logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s); %.0f%% of the file is free, not compacted (under %.0f%%)", n, s.sessionRetention, s.keptSampledFor(), free*100, compactFreeShare*100)
-		return
-	}
-	if err := s.store.Compact(); err != nil {
-		logx.Errorf("session archive: compact failed: %v", err)
-	}
-	logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s) and compacted (%.0f%% of the file was free)", n, s.sessionRetention, s.keptSampledFor(), free*100)
+	logx.Infof("session archive: pruned %d session(s) older than %s (scored ones %s)", len(ids), s.sessionRetention, s.keptSampledFor())
+	return len(ids)
 }
 
 // compactFreeShare is the share of the archive file that must be free before a prune compacts it.
