@@ -267,8 +267,16 @@ func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.Hand
 			roleStore.signedIn(username)
 		}
 		cfg.auditf("auth: GitHub OAuth: %s authenticated (member of %s)", username, cfg.Org)
-		setCookie(w, sessionCookieName, mintSessionCookie(username, cfg.SessionSecret), sessionTTL)
+		session := mintSessionCookie(username, cfg.SessionSecret)
 		deleteCookie(w, stateCookieName)
+		// A sign-in an app started ends at the app, which keeps the session; the browser gets none.
+		if back, ok := appRedirectOf(r); ok {
+			deleteCookie(w, appRedirectCookie)
+			cfg.auditf("auth: GitHub OAuth: the session of %s goes to an app on their machine", username)
+			http.Redirect(w, r, back+"?"+url.Values{"token": {session}}.Encode(), http.StatusFound)
+			return
+		}
+		setCookie(w, sessionCookieName, session, sessionTTL)
 		http.Redirect(w, r, "/evals", http.StatusFound)
 	}
 }

@@ -524,6 +524,10 @@ the org. A further org with its own OAuth App is added with `--github-sign-in` (
 enterprise's managed accounts, which cannot join the first: its callback is `<public-url>/auth/callback/<name>`, and
 the sign-in page then shows one button per org. It needs `--default-role none`. Raw GitHub tokens (`--github-tokens`) stay limited to `--github-org`. `/api/health` is never gated.
 
+A desktop app signs in through the person's browser: it starts the sign-in with `?app_redirect=` set to an `http`
+address of its own machine (`localhost`, `127.0.0.1` or `::1`, with a port), and the sign-in ends there with the
+session, not in the browser. Any other address is refused.
+
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
 `--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as
 `Authorization: Bearer <token>` (for the OTLP exporters: `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <token>"`).

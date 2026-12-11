@@ -92,14 +92,14 @@ func (c *GitHubOAuthConfig) forSignIn(s GitHubSignIn) *GitHubOAuthConfig {
 func registerSignIns(mux *http.ServeMux, cfg *GitHubOAuthConfig, roleStore *RoleStore) {
 	mux.HandleFunc("/auth/callback", authCallbackHandler(cfg, roleStore))
 	if len(cfg.more) == 0 {
-		mux.HandleFunc("/auth/login", authLoginHandler(cfg))
+		mux.HandleFunc("/auth/login", keepAppRedirect(authLoginHandler(cfg)))
 		return
 	}
-	mux.HandleFunc("/auth/login", signInPageHandler(cfg))
-	mux.HandleFunc("/auth/login/"+primarySignInName, authLoginHandler(cfg))
+	mux.HandleFunc("/auth/login", keepAppRedirect(signInPageHandler(cfg)))
+	mux.HandleFunc("/auth/login/"+primarySignInName, keepAppRedirect(authLoginHandler(cfg)))
 	for _, s := range cfg.more {
 		one := cfg.forSignIn(s)
-		mux.HandleFunc("/auth/login/"+s.Name, authLoginHandler(one))
+		mux.HandleFunc("/auth/login/"+s.Name, keepAppRedirect(authLoginHandler(one)))
 		mux.HandleFunc("/auth/callback/"+s.Name, authCallbackHandler(one, roleStore))
 		logx.Infof("one more GitHub sign-in: org=%q, callback=%q", one.Org, one.callbackURL())
 	}
