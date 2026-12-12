@@ -373,7 +373,7 @@ online:
     # Used by the label gate and anchor re-scoring (later phase).
     minAgreement: 0.7
     recalibrateEvery: 24h
-    # From the release after 0.10.6 the binary also reads maxWindow (default
+    # From 0.10.7 the binary also reads maxWindow (default
     # 168h: a quiet series is judged on its newest minSessions sessions no older
     # than this) and maxDrift (default 0.25: a metric whose judge drifted further
     # from its anchors writes no findings). An older image refuses unknown keys,
