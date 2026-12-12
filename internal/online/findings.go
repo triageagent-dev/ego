@@ -34,6 +34,7 @@ const (
 	TriggerCorrect       = "correct"        // a correction names the finding
 	TriggerVerified      = "verified"       // its correction held
 	TriggerFailed        = "failed"         // its correction did not help
+	TriggerInconclusive  = "inconclusive"   // its correction could not be judged
 	TriggerAlertResolved = "alert_resolved" // the alert it came from resolved
 	TriggerHealthy       = "healthy"        // the series stayed above minScore for the window
 	TriggerDismissed     = "dismissed"      // an admin took it off the open list: what it rests on no longer holds
@@ -59,7 +60,7 @@ func NextFindingState(state, trigger string) (next string, ok bool) {
 			return FindingCorrected, true
 		case TriggerVerified:
 			return FindingResolved, true
-		case TriggerFailed:
+		case TriggerFailed, TriggerInconclusive:
 			return FindingOpen, true
 		}
 	}
@@ -276,6 +277,27 @@ func LowestSessions(samples []Sample, n int, minScore float64) []Sample {
 		}
 	}
 	return out
+}
+
+// Recent is the part of one series (oldest first) a finding is written from: the scores of the last cfg.Window, or,
+// when those hold fewer than cfg.MinSessions sessions, the newest scores back to that many sessions and no further
+// than cfg.MaxWindow. from is where the part starts.
+func Recent(samples []Sample, now time.Time, cfg Findings) (part []Sample, from time.Time) {
+	from = now.Add(-cfg.Window.D())
+	i := sort.Search(len(samples), func(i int) bool { return !samples[i].At.Before(from) })
+	seen := map[string]bool{}
+	for _, s := range samples[i:] {
+		seen[s.SessionID] = true
+	}
+	if cfg.MaxWindow > cfg.Window {
+		floor := now.Add(-cfg.MaxWindow.D())
+		for i > 0 && len(seen) < cfg.MinSessions && !samples[i-1].At.Before(floor) {
+			i--
+			seen[samples[i].SessionID] = true
+			from = samples[i].At
+		}
+	}
+	return samples[i:], from
 }
 
 // SweepCandidates returns the series with at least cfg.MinSessions sessions whose mean is below cfg.MinScore and

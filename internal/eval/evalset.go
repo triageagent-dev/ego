@@ -21,25 +21,23 @@ func LoadEvalSet(path string) (*adk.EvalSet, error) {
 }
 
 // FindExpectedInvocations matches a trace's actual invocations to an eval case's conversation. With a single
-// eval case it's used unconditionally; with several, the case whose first invocation's user text matches the
-// actual first invocation's is picked, falling back to the first case.
+// eval case it is used unconditionally; with several, the case whose first invocation's user text matches the
+// actual first invocation's is picked. A trace that matches no case of several has no reference: scoring it against
+// the first case, as an earlier build did, compared it with a conversation it was never an answer to.
 func FindExpectedInvocations(actual []adk.Invocation, set *adk.EvalSet) []adk.Invocation {
 	if set == nil || len(set.EvalCases) == 0 {
 		return nil
 	}
-
 	if len(set.EvalCases) == 1 {
 		return set.EvalCases[0].Conversation
 	}
-
 	var actualUserText string
 	if len(actual) > 0 {
 		actualUserText = actual[0].UserText()
 	}
 	if actualUserText == "" {
-		return set.EvalCases[0].Conversation
+		return nil
 	}
-
 	for _, c := range set.EvalCases {
 		if len(c.Conversation) == 0 {
 			continue
@@ -49,10 +47,10 @@ func FindExpectedInvocations(actual []adk.Invocation, set *adk.EvalSet) []adk.In
 			return c.Conversation
 		}
 	}
-
-	return set.EvalCases[0].Conversation
+	return nil
 }
 
+// textMatches compares two messages by their words: case and the amount of white space between them do not count.
 func textMatches(a, b string) bool {
-	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+	return strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " "))
 }

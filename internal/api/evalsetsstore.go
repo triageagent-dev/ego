@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/triageagent-dev/ego/internal/adk"
+	"github.com/triageagent-dev/ego/internal/online"
 )
 
 // This file backs POST/GET /api/evalsets and GET /api/evalsets/{id}, sharing SQLiteStore's connection/file with
@@ -113,6 +114,9 @@ func (s *SQLiteStore) ListEvalSets() ([]evalSetSummaryDTO, error) {
 // GetEvalSet returns one full eval set by ID, or ok=false if it doesn't
 // exist.
 func (s *SQLiteStore) GetEvalSet(evalSetID string) (adk.EvalSet, bool, error) {
+	if _, _, golden := online.ParseGoldenSetID(evalSetID); golden {
+		return s.goldenEvalSet(evalSetID)
+	}
 	var evalSetJSON string
 	err := s.db.QueryRow(`SELECT eval_set_json FROM eval_sets WHERE eval_set_id = ?`, evalSetID).Scan(&evalSetJSON)
 	if err == sql.ErrNoRows {

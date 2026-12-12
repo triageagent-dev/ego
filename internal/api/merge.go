@@ -232,6 +232,8 @@ func (s *SQLiteStore) mergeTenantRows(from, to string, dryRun bool, res *MergeRe
 		{`SELECT COUNT(*) FROM online_scores WHERE tenant = ?`, `UPDATE online_scores SET tenant = ? WHERE tenant = ?`, nil, &res.Scores},
 		{`SELECT COUNT(*) FROM online_evals WHERE tenant = ?`, `UPDATE online_evals SET tenant = ? WHERE tenant = ?`, nil, &res.Evals},
 		{`SELECT COUNT(*) FROM online_labels WHERE tenant = ?`, `UPDATE online_labels SET tenant = ? WHERE tenant = ?`, nil, &res.Labels},
+		{`SELECT COUNT(*) FROM golden_cases WHERE tenant = ?`, `UPDATE golden_cases SET tenant = ? WHERE tenant = ?`, nil, new(int)},
+		{`SELECT COUNT(*) FROM golden_scores WHERE tenant = ?`, `UPDATE golden_scores SET tenant = ? WHERE tenant = ?`, nil, new(int)},
 		// The finding and correction rows keep their whole record in data, which names the tenant as well.
 		{`SELECT COUNT(*) FROM online_findings WHERE tenant = ?`,
 			`UPDATE online_findings SET data = json_set(data, '$.tenant', ?1), tenant = ?1 WHERE tenant = ?2`, nil, &res.Findings},

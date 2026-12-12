@@ -259,6 +259,9 @@ func (s *SQLiteStore) purgeSessionRows(want map[string]bool, doomed map[string]b
 			`DELETE FROM evidence_refs WHERE session_id = ?`,
 			`DELETE FROM run_results WHERE eval_set_item_id = ?`,
 			`DELETE FROM online_labels WHERE session_id = ?`,
+			// A case made of the session, the scores of its replays, and the session's own scores if it was a replay.
+			`DELETE FROM golden_scores WHERE case_id IN (SELECT case_id FROM golden_cases WHERE session_id = ?1) OR session_id = ?1`,
+			`DELETE FROM golden_cases WHERE session_id = ?`,
 		} {
 			if _, err := tx.Exec(q, id); err != nil {
 				return res, err
@@ -443,6 +446,8 @@ func (s *SQLiteStore) purgeTenantRows(set map[string]bool, doomed map[string]boo
 		{`SELECT COUNT(*) FROM online_labels WHERE tenant = ?`, `DELETE FROM online_labels WHERE tenant = ?`, &res.Labels},
 		{`SELECT COUNT(*) FROM online_alerts WHERE json_extract(data, '$.key.tenant') = ?`, `DELETE FROM online_alerts WHERE json_extract(data, '$.key.tenant') = ?`, &res.Alerts},
 		{`SELECT COUNT(*) FROM online_evals WHERE tenant = ?`, `DELETE FROM online_evals WHERE tenant = ?`, new(int)},
+		{`SELECT COUNT(*) FROM golden_cases WHERE tenant = ?`, `DELETE FROM golden_cases WHERE tenant = ?`, new(int)},
+		{`SELECT COUNT(*) FROM golden_scores WHERE tenant = ?`, `DELETE FROM golden_scores WHERE tenant = ?`, new(int)},
 	}
 	for k := range set {
 		for _, q := range byTenant {

@@ -909,7 +909,7 @@ export interface OnlineAlert {
 // Findings and corrections (GET /api/online/findings, /corrections). The wire shape is snake_case, as in the MCP
 // tools. See docs/rsi.md.
 export type OnlineFindingState = 'open' | 'corrected' | 'resolved' | 'stale';
-export type OnlineCorrectionState = 'pending' | 'verified' | 'failed';
+export type OnlineCorrectionState = 'pending' | 'verified' | 'failed' | 'inconclusive';
 
 export interface OnlineVerificationWindow {
   mean: number;
