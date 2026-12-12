@@ -256,6 +256,12 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	}
 	// A session that is not going to be scored keeps no context documents. One scored before keeps them: its scores
 	// are explained from them.
+	// The replay of a golden case is scored against the case and kept out of the live series, the sampler and its
+	// caps (golden.go).
+	if caseID := goldenCaseOf(tr.AllSpans); caseID != "" {
+		e.processGolden(ctx, mark, sessionID, tr.AllSpans, invocations, caseID)
+		return
+	}
 	keepEvidence := scored
 	defer func() {
 		if !keepEvidence {
@@ -363,7 +369,7 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	for _, r := range d.Reasons {
 		e.count("sampled_" + r)
 	}
-	runID := e.recordRun(f, p, result, now, scoringMs)
+	runID := e.recordRun("online", "", f, p, result, now, scoringMs)
 	scores := make([]onlineScoreRow, 0, len(result.MetricResults))
 	for _, m := range result.MetricResults {
 		scores = append(scores, onlineScoreRow{Metric: m.MetricName, Score: m.Score, Status: runStatusFromMetric(m)})
@@ -382,6 +388,7 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 		JevCalls:    actual.JevCalls,
 		RunID:       runID,
 		Invocations: covered,
+		Judge:       p.Judge(),
 	}, f.Version, f.Model, scores); err != nil {
 		logx.Errorf("online: storing scores for %s: %v", sessionID, err)
 	}
@@ -497,10 +504,14 @@ func (e *OnlineEngine) getJev() (*decision.Client, error) {
 
 // recordRun appends a session's results to its (tenant, kind) run for the
 // current UTC hour, opening it (and finishing the previous hour's) as
-// needed. It returns the run ID, "" on a storage error.
-func (e *OnlineEngine) recordRun(f online.Features, p online.Profile, result traceResultDTO, now time.Time, scoringMs int64) string {
+// needed. It returns the run ID, "" on a storage error. approach is "online", or "golden" for the replays of the
+// golden set at one version, which have a run of their own.
+func (e *OnlineEngine) recordRun(approach, version string, f online.Features, p online.Profile, result traceResultDTO, now time.Time, scoringMs int64) string {
 	hour := now.UTC().Truncate(time.Hour)
 	key := f.Tenant + "\x00" + f.Kind
+	if approach != "online" {
+		key += "\x00" + approach + "\x00" + version
+	}
 	e.mu.Lock()
 	hr := e.runs[key]
 	e.mu.Unlock()
@@ -509,19 +520,24 @@ func (e *OnlineEngine) recordRun(f online.Features, p online.Profile, result tra
 		hr = nil
 	}
 	if hr == nil {
-		label := "online · " + f.Kind
+		label := approach + " · " + f.Kind
 		if f.Tenant != "" {
-			label = "online · " + f.Tenant + " · " + f.Kind
+			label = approach + " · " + f.Tenant + " · " + f.Kind
+		}
+		target := map[string]any{
+			"kind": approach, "tenant": f.Tenant, "callKind": f.Kind, "profile": p.Key(),
+			"hour": hour.Format(time.RFC3339),
+		}
+		if approach != "online" {
+			label += " · " + version
+			target["version"] = version
 		}
 		cfg := map[string]any{"evaluators": resolvedEvaluators(p, result.MetricResults)}
 		run, err := e.store.CreateRun(runSpecSummaryDTO{
-			Approach:   "online",
+			Approach:   approach,
 			EvalSet:    map[string]any{"name": label},
 			EvalConfig: cfg,
-			Target: map[string]any{
-				"kind": "online", "tenant": f.Tenant, "callKind": f.Kind, "profile": p.Key(),
-				"hour": hour.Format(time.RFC3339),
-			},
+			Target:     target,
 		})
 		if err != nil {
 			logx.Errorf("online: creating run: %v", err)
@@ -671,7 +687,7 @@ func (e *OnlineEngine) finishStaleRuns(all bool) {
 			return
 		}
 		for _, r := range runs {
-			if r.Spec.Approach == "online" {
+			if r.Spec.Approach == "online" || r.Spec.Approach == "golden" {
 				e.finishRun(r.RunID)
 			}
 		}
@@ -719,25 +735,15 @@ func (e *OnlineEngine) detect(ctx context.Context, now time.Time) {
 		logx.Errorf("online: reading samples: %v", err)
 		return
 	}
-	split := now.Add(-cfg.Window.D())
-	type sides struct{ base, cur []online.Sample }
-	series := map[online.SeriesKey]*sides{}
+	// The rows come oldest first, which is what Split cuts.
+	series := map[online.SeriesKey][]online.Sample{}
 	for _, r := range rows {
-		s := series[r.Key]
-		if s == nil {
-			s = &sides{}
-			series[r.Key] = s
-		}
-		if r.Sample.At.Before(split) {
-			s.base = append(s.base, r.Sample)
-		} else {
-			s.cur = append(s.cur, r.Sample)
-		}
+		series[r.Key] = append(series[r.Key], r.Sample)
 	}
 	e.mu.Lock()
 	for key := range e.alerts {
-		if series[key] == nil {
-			series[key] = &sides{}
+		if _, ok := series[key]; !ok {
+			series[key] = nil
 		}
 	}
 	e.mu.Unlock()
@@ -750,8 +756,8 @@ func (e *OnlineEngine) detect(ctx context.Context, now time.Time) {
 		return keys[i].Tenant+keys[i].Kind+keys[i].Metric < keys[j].Tenant+keys[j].Kind+keys[j].Metric
 	})
 	for _, key := range keys {
-		s := series[key]
-		r := online.Test(s.base, s.cur, cfg)
+		base, cur := online.Split(series[key], now, cfg)
+		r := online.Test(base, cur, cfg)
 		e.mu.Lock()
 		prev := e.alerts[key]
 		e.mu.Unlock()

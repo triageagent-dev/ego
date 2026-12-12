@@ -26,6 +26,8 @@ import (
 const (
 	// recalibrateKey remembers when the last complete anchor pass ran.
 	recalibrateKey = "labels_recalibrated_ms"
+	// recalJudgesKey remembers which judges that pass measured (judgesKey).
+	recalJudgesKey = "labels_recalibrated_judges"
 	// anchorPrefix + metric + "/" + session id keys the time an anchor was last re-scored (unix ms).
 	anchorPrefix = "anchor/"
 	// driftPrefix + metric keys the last pass's drift, as JSON.
@@ -45,9 +47,11 @@ type labelsMetricDTO struct {
 	Gated        bool     `json:"gated"`
 	GatedTenants []string `json:"gatedTenants,omitempty"`
 	// Drift is the mean absolute difference between the last anchor pass's new scores and the labelled scores.
-	Drift   *float64   `json:"drift,omitempty"`
-	DriftN  int        `json:"driftN,omitempty"`
-	DriftAt *time.Time `json:"driftAt,omitempty"`
+	Drift *float64 `json:"drift,omitempty"`
+	// DriftGated is true when that drift is over findings.maxDrift, which keeps the metric out of findings everywhere.
+	DriftGated bool       `json:"driftGated,omitempty"`
+	DriftN     int        `json:"driftN,omitempty"`
+	DriftAt    *time.Time `json:"driftAt,omitempty"`
 }
 
 // labelsStatusDTO is the `labels` part of GET /api/online/status.
@@ -101,7 +105,12 @@ func (e *OnlineEngine) uncalibrated(metric, tenant string, now time.Time) bool {
 		logx.Warnf("online: reading labels for the agreement gate: %v", err)
 		return false
 	}
-	return online.AgreementByMetric(labelValues(ls))[metric].Gated(e.conf().Findings.MinAgreement)
+	if online.AgreementByMetric(labelValues(ls))[metric].Gated(e.conf().Findings.MinAgreement) {
+		return true
+	}
+	// A judge that has moved away from what people said about its anchors is no better than one they disagree with.
+	d := e.storedDrift(metric)
+	return d != nil && d.Gated(e.conf().Findings.MaxDrift)
 }
 
 func (e *OnlineEngine) storedDrift(metric string) *online.Drift {
@@ -156,6 +165,7 @@ func (e *OnlineEngine) labelsStatus(info RoleInfo) labelsStatusDTO {
 		}
 		dto := st.PerMetric[metric]
 		dto.Drift, dto.DriftN, dto.DriftAt = &d.MeanAbsDiff, d.N, &d.At
+		dto.DriftGated = d.Gated(e.conf().Findings.MaxDrift)
 		st.PerMetric[metric] = dto
 	}
 	return st
@@ -240,6 +250,8 @@ func (e *OnlineEngine) LabelSession(info RoleInfo, by string, in mcptools.LabelI
 	if err := e.store.InsertOnlineLabel(l); err != nil {
 		return nil, err
 	}
+	// A checked session becomes a golden case, or updates the one it already is.
+	e.promoteLabel(l, rec)
 	return l, nil
 }
 
@@ -382,21 +394,35 @@ const (
 // new score of each metric that produced one.
 func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessionID string) (map[string]float64, anchorResult) {
 	rec, ok, err := e.store.OnlineEval(sessionID)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, anchorSkipped
+	}
+	// A golden case keeps the conversation and the profile's name, so its anchor outlives the trace and the scoring
+	// record.
+	gc, isCase, _ := e.store.GoldenCaseOfSession(sessionID)
+	profile := rec.Profile
+	if !ok {
+		if !isCase {
+			return nil, anchorSkipped
+		}
+		profile = gc.Profile
 	}
 	var p online.Profile
 	found := false
 	for _, cand := range e.conf().Profiles {
-		if cand.Key() == rec.Profile {
+		if cand.Key() == profile {
 			p, found = cand, true
 		}
 	}
-	tr, haveTrace := e.sessions.Trace(sessionID)
-	if !found || !haveTrace {
+	if !found {
 		return nil, anchorSkipped
 	}
-	invocations := adk.ConvertTrace(tr).Invocations
+	var invocations []adk.Invocation
+	if tr, haveTrace := e.sessions.Trace(sessionID); haveTrace {
+		invocations = adk.ConvertTrace(tr).Invocations
+	} else if isCase {
+		invocations = gc.Conversation
+	}
 	if len(invocations) == 0 {
 		return nil, anchorSkipped
 	}
@@ -436,9 +462,14 @@ func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessio
 // the new scores are from what people said. Nothing acts on the drift; it is reported. A pass runs every
 // findings.recalibrateEvery; one cut short by the budget is retried on the next tick.
 func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
-	if v, err := e.store.OnlineState(recalibrateKey); err == nil && v != "" {
-		if ms, perr := strconv.ParseInt(v, 10, 64); perr == nil && now.Sub(time.UnixMilli(ms)) < e.conf().Findings.RecalibrateEvery.D() {
-			return
+	// A pass is due every findings.recalibrateEvery, and at once when the judges changed: a new rubric or judge model
+	// is measured against the anchors before its scores drive anything.
+	judges := e.judgesKey()
+	if last, _ := e.store.OnlineState(recalJudgesKey); last == judges || last == "" {
+		if v, err := e.store.OnlineState(recalibrateKey); err == nil && v != "" {
+			if ms, perr := strconv.ParseInt(v, 10, 64); perr == nil && now.Sub(time.UnixMilli(ms)) < e.conf().Findings.RecalibrateEvery.D() {
+				return
+			}
 		}
 	}
 	// Only labels young enough to count (the agreement window, or the pass interval when that is longer) are
@@ -452,6 +483,10 @@ func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
 	byMetric := map[string][]online.Label{}
 	for _, l := range all {
 		byMetric[l.Metric] = append(byMetric[l.Metric], *l)
+	}
+	// Every golden case is an anchor for as long as it is kept, whatever the age of its label.
+	for _, l := range e.goldenAnchors() {
+		byMetric[l.Metric] = append(byMetric[l.Metric], l)
 	}
 	metrics := make([]string, 0, len(byMetric))
 	for m := range byMetric {
@@ -531,6 +566,9 @@ func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
 	}
 	if err := e.store.SetOnlineState(recalibrateKey, strconv.FormatInt(now.UnixMilli(), 10)); err != nil {
 		logx.Warnf("online: saving recalibration time: %v", err)
+	}
+	if err := e.store.SetOnlineState(recalJudgesKey, judges); err != nil {
+		logx.Warnf("online: saving the judges of the recalibration: %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package online
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -224,16 +225,16 @@ func TestVerify(t *testing.T) {
 		want  string
 		after VWindow
 	}{
-		{"improved by minDrop/2", VerifyInput{Before: before, After: after(5, 0.55)}, CorrectionVerified, VWindow{0.55, 5}},
-		{"improved well", VerifyInput{Before: before, After: after(6, 0.9)}, CorrectionVerified, VWindow{0.9, 6}},
-		{"not enough improvement", VerifyInput{Before: before, After: after(5, 0.54)}, CorrectionFailed, VWindow{0.54, 5}},
-		{"worse", VerifyInput{Before: before, After: after(8, 0.3)}, CorrectionFailed, VWindow{0.3, 8}},
-		{"too few sessions yet", VerifyInput{Before: before, After: after(4, 0.95)}, CorrectionPending, VWindow{0.95, 4}},
+		{"improved by minDrop/2", VerifyInput{Before: before, After: after(5, 0.55)}, CorrectionVerified, VWindow{Mean: 0.55, N: 5}},
+		{"improved well", VerifyInput{Before: before, After: after(6, 0.9)}, CorrectionVerified, VWindow{Mean: 0.9, N: 6}},
+		{"not enough improvement", VerifyInput{Before: before, After: after(5, 0.54)}, CorrectionFailed, VWindow{Mean: 0.54, N: 5}},
+		{"worse", VerifyInput{Before: before, After: after(8, 0.3)}, CorrectionFailed, VWindow{Mean: 0.3, N: 8}},
+		{"too few sessions yet", VerifyInput{Before: before, After: after(4, 0.95)}, CorrectionPending, VWindow{Mean: 0.95, N: 4}},
 		{"none yet", VerifyInput{Before: before}, CorrectionPending, VWindow{}},
-		{"alert resolved", VerifyInput{Before: before, After: after(5, 0.5), AlertResolved: true}, CorrectionVerified, VWindow{0.5, 5}},
-		{"alert resolved needs the sessions too", VerifyInput{Before: before, After: after(2, 0.5), AlertResolved: true}, CorrectionPending, VWindow{0.5, 2}},
-		{"no baseline, above minScore", VerifyInput{After: after(5, 0.8)}, CorrectionVerified, VWindow{0.8, 5}},
-		{"no baseline, below minScore", VerifyInput{After: after(5, 0.6)}, CorrectionFailed, VWindow{0.6, 5}},
+		{"alert resolved", VerifyInput{Before: before, After: after(5, 0.5), AlertResolved: true}, CorrectionVerified, VWindow{Mean: 0.5, N: 5}},
+		{"alert resolved needs the sessions too", VerifyInput{Before: before, After: after(2, 0.5), AlertResolved: true}, CorrectionPending, VWindow{Mean: 0.5, N: 2}},
+		{"no baseline, above minScore", VerifyInput{After: after(5, 0.8)}, CorrectionVerified, VWindow{Mean: 0.8, N: 5}},
+		{"no baseline, below minScore", VerifyInput{After: after(5, 0.6)}, CorrectionFailed, VWindow{Mean: 0.6, N: 5}},
 	}
 	for _, c := range cases {
 		c.in.Created, c.in.Now = created, created.Add(time.Hour)
@@ -253,6 +254,135 @@ func TestVerify(t *testing.T) {
 	state, v := Verify(VerifyInput{Before: before, After: after(2, 0.95), Created: created, Now: created.Add(48 * time.Hour)}, det, f)
 	if state != CorrectionFailed || !strings.Contains(v.Reason, "too few") {
 		t.Errorf("elapsed window = %s %q", state, v.Reason)
+	}
+}
+
+func TestVerify_NoiseTheJudgesAndTheGoldenSet(t *testing.T) {
+	det := Detector{MinSamples: 5, MinDrop: 0.1}
+	f := Findings{MinScore: 0.7, VerifyWithin: Duration(48 * time.Hour)}
+	created := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	spread := func(scores ...float64) []Sample {
+		out := make([]Sample, len(scores))
+		for i, sc := range scores {
+			out[i] = Sample{SessionID: "a", Score: sc}
+		}
+		return out
+	}
+	// A low window of noisy scores read again comes out higher by chance: a gain inside the noise is not a recovery.
+	noisy := VWindow{Mean: 0.4, N: 8, Var: 0.16}
+	state, v := Verify(VerifyInput{Before: noisy, After: spread(0, 1, 0, 1, 1, 0.5, 0, 1), Created: created, Now: created.Add(time.Hour)}, det, f)
+	if state != CorrectionFailed || v.Z >= verifyZ {
+		t.Errorf("gain inside the noise = %s z=%.2f, want failed", state, v.Z)
+	}
+	// The same gain, clear of the noise, is one.
+	state, v = Verify(VerifyInput{Before: noisy, After: spread(0.9, 1, 0.9, 1, 1, 0.9, 1, 1), Created: created, Now: created.Add(time.Hour)}, det, f)
+	if state != CorrectionVerified || v.Z < verifyZ {
+		t.Errorf("clear gain = %s z=%.2f, want verified", state, v.Z)
+	}
+	// A window that ends with the judges changed says nothing about the change.
+	state, v = Verify(VerifyInput{Before: noisy, JudgeChanged: true, Created: created, Now: created.Add(48 * time.Hour)}, det, f)
+	if state != CorrectionInconclusive || !strings.Contains(v.Reason, "judges changed") {
+		t.Errorf("judges changed = %s %q", state, v.Reason)
+	}
+	// A golden set that regressed fails the correction whatever the live mean did.
+	reg := &GoldenComparison{Version: "v2", Verdict: GoldenRegressed}
+	state, v = Verify(VerifyInput{Before: noisy, After: spread(0.9, 1, 0.9, 1, 1, 0.9, 1, 1), Golden: reg, Created: created, Now: created.Add(time.Hour)}, det, f)
+	if state != CorrectionFailed || !strings.Contains(v.Reason, "golden") || v.Golden != reg {
+		t.Errorf("golden regressed = %s %q", state, v.Reason)
+	}
+	if next, ok := NextFindingState(FindingCorrected, TriggerInconclusive); !ok || next != FindingOpen {
+		t.Errorf("inconclusive moves a corrected finding to %s", next)
+	}
+}
+
+func TestSplitAndRecentReachBackForAQuietSeries(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	var series []Sample
+	// Four scores a day for ten days, oldest first.
+	for h := 240; h > 0; h -= 6 {
+		series = append(series, Sample{SessionID: fmt.Sprintf("s%d", h), Score: 0.5, At: now.Add(-time.Duration(h) * time.Hour)})
+	}
+	det := Detector{Window: Duration(6 * time.Hour), Baseline: Duration(168 * time.Hour), MaxWindow: Duration(84 * time.Hour), MinSamples: 12}
+	base, cur := Split(series, now, det)
+	if len(cur) != 12 || len(base) != len(series)-12 {
+		t.Errorf("quiet series: cur=%d base=%d, want the newest 12 as current", len(cur), len(base))
+	}
+	det.MaxWindow = det.Window
+	if _, cur = Split(series, now, det); len(cur) != 1 {
+		t.Errorf("without maxWindow cur=%d, want the window's own 1", len(cur))
+	}
+	// A series that stopped has no current scores, so its alert can still resolve.
+	det.MaxWindow = Duration(84 * time.Hour)
+	if _, cur = Split(series[:8], now, det); len(cur) != 0 {
+		t.Errorf("stopped series cur=%d, want 0", len(cur))
+	}
+	// A busy series is cut at the window, as before.
+	busy := append([]Sample(nil), series...)
+	for i := 0; i < 20; i++ {
+		busy = append(busy, Sample{SessionID: fmt.Sprintf("b%d", i), Score: 0.5, At: now.Add(-time.Duration(20-i) * time.Minute)})
+	}
+	if _, cur = Split(busy, now, det); len(cur) != 21 {
+		t.Errorf("busy series cur=%d, want 21", len(cur))
+	}
+
+	fc := Findings{Window: Duration(24 * time.Hour), MaxWindow: Duration(168 * time.Hour), MinSessions: 8}
+	part, from := Recent(series, now, fc)
+	if len(part) != 8 || !from.Equal(part[0].At) {
+		t.Errorf("recent = %d from %s, want the newest 8", len(part), from)
+	}
+	if part, from = Recent(busy, now, fc); len(part) != 24 || !from.Equal(now.Add(-24*time.Hour)) {
+		t.Errorf("busy recent = %d from %s, want the window's 24", len(part), from)
+	}
+}
+
+func TestCompareGolden(t *testing.T) {
+	at := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	sc := func(c, v, m string, s float64, h int) GoldenScore {
+		return GoldenScore{CaseID: c, SessionID: c + v, Version: v, Metric: m, Score: s, At: at.Add(time.Duration(h) * time.Hour)}
+	}
+	recorded := map[string]map[string]float64{"c1": {"m": 1}, "c2": {"m": 1}, "c3": {"m": 0.8}}
+	scores := []GoldenScore{sc("c1", "v2", "m", 1, 1), sc("c2", "v2", "m", 0.9, 1), sc("c3", "v2", "m", 0.8, 1)}
+	if c := CompareGolden(scores, recorded, "v2", 0.1); c == nil || c.Against != RecordedVersion || c.Verdict != GoldenOK || c.Shared != 3 {
+		t.Errorf("first replay = %+v", c)
+	}
+	scores = append(scores, sc("c1", "v3", "m", 0.2, 2), sc("c2", "v3", "m", 0.9, 2), sc("c3", "v3", "m", 0.8, 2))
+	c := CompareGolden(scores, recorded, "v3", 0.1)
+	if c == nil || c.Against != "v2" || c.Verdict != GoldenRegressed || len(c.Regressed) != 1 || c.Regressed[0].CaseID != "c1" {
+		t.Errorf("regression = %+v", c)
+	}
+	scores = append(scores, sc("c1", "v4", "m", 1, 3), sc("c2", "v4", "m", 1, 3), sc("c3", "v4", "m", 1, 3))
+	if c := CompareGolden(scores, recorded, "v4", 0.1); c == nil || c.Against != "v3" || c.Verdict != GoldenImproved {
+		t.Errorf("improvement = %+v", c)
+	}
+	if c := CompareGolden(scores[:2], recorded, "v2", 0.1); c == nil || c.Verdict != GoldenNoBaseline {
+		t.Errorf("two pairs = %+v, want no_baseline", c)
+	}
+	if c := CompareGolden(scores, recorded, "v9", 0.1); c != nil {
+		t.Errorf("a version never replayed = %+v", c)
+	}
+	if tn, k, ok := ParseGoldenSetID(GoldenSetID("triage/a:b", "rca")); !ok || tn != "triage/a:b" || k != "rca" {
+		t.Errorf("golden set id round trip = %q %q %v", tn, k, ok)
+	}
+}
+
+func TestGoldenCaseApplyLabel(t *testing.T) {
+	one, low := 1.0, 0.25
+	c := &GoldenCase{}
+	c.ApplyLabel(Label{Metric: "a", Verdict: VerdictAgree, JudgeScore: 0.9, Note: "right"}, 0.7)
+	if !c.Good || c.Truth["a"] != 0.9 || c.Notes["a"] != "right" {
+		t.Errorf("agree = %+v", c)
+	}
+	c.ApplyLabel(Label{Metric: "b", Verdict: VerdictDisagree, JudgeScore: 1, Score: &low}, 0.7)
+	if c.Good || c.Truth["b"] != 0.25 {
+		t.Errorf("a low score a person gave = %+v", c)
+	}
+	c.ApplyLabel(Label{Metric: "b", Verdict: VerdictDisagree, JudgeScore: 1}, 0.7)
+	if _, ok := c.Truth["b"]; ok || !c.Good {
+		t.Errorf("a disagreement with no score removes the metric: %+v", c)
+	}
+	c.ApplyLabel(Label{Metric: "a", Verdict: VerdictDisagree, Score: &one}, 0.7)
+	if c.Truth["a"] != 1 || c.Notes["a"] != "" {
+		t.Errorf("a newer label replaces = %+v", c)
 	}
 }
 
@@ -294,7 +424,7 @@ func TestPayloadsAndGenericEvents(t *testing.T) {
 	}
 
 	c := &Correction{ID: "corr-1", FindingID: "finding-1", Tenant: "acme", Kind: "rca", Metric: "hallucinations_v1", Version: "v3", State: CorrectionVerified,
-		CorrectionData: CorrectionData{What: "quote tool output", By: "ops-agent", Verification: Verification{Before: VWindow{0.5, 10}, After: VWindow{0.8, 6}}}}
+		CorrectionData: CorrectionData{What: "quote tool output", By: "ops-agent", Verification: Verification{Before: VWindow{Mean: 0.5, N: 10}, After: VWindow{Mean: 0.8, N: 6}}}}
 	ok, bad := CorrectionEventOf(CorrectionPayloadOf(CorrectionVerified, c, cfg)), CorrectionEventOf(CorrectionPayloadOf(CorrectionFailed, c, cfg))
 	if ok.Type != "EvalCorrectionVerified" || ok.Severity != "info" || ok.Source != "rca/hallucinations_v1/correction" {
 		t.Errorf("verified event = %+v", ok)
@@ -365,7 +495,8 @@ func TestFindingsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Findings{Enabled: true, RequireApproval: true, Every: Duration(6 * time.Hour), Window: Duration(24 * time.Hour), MinSessions: 8, MinScore: 0.7,
-		MaxSessions: 8, VerifyWithin: Duration(48 * time.Hour), MinAgreement: 0.7, RecalibrateEvery: Duration(24 * time.Hour)}
+		MaxSessions: 8, VerifyWithin: Duration(48 * time.Hour), MinAgreement: 0.7, RecalibrateEvery: Duration(24 * time.Hour),
+		MaxWindow: Duration(7 * 24 * time.Hour), MaxDrift: 0.25}
 	if c.Findings != want {
 		t.Errorf("defaults = %+v, want %+v", c.Findings, want)
 	}

@@ -6,6 +6,8 @@
 package online
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -93,6 +95,22 @@ func (p Profile) Key() string {
 	return k
 }
 
+// ScoringRevision is raised when a release changes what a judge is shown or how its answer becomes a score, so the
+// scores before and after are not one series for a verification.
+const ScoringRevision = 1
+
+// Judge identifies how the profile scores: its evaluators as configured and the scoring revision. Two scores with
+// different values were not made by the same judges, and a verification does not compare them.
+func (p Profile) Judge() string {
+	b, _ := json.Marshal(struct {
+		R int         `json:"r"`
+		M int         `json:"m"`
+		E []Evaluator `json:"e"`
+	}{ScoringRevision, p.MaxInvocations, p.Evaluators})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
+}
+
 // Budget caps judge spend per UTC day. Zero disables that family.
 type Budget struct {
 	JudgeTokensPerDay int64 `json:"judgeTokensPerDay"`
@@ -132,6 +150,10 @@ type Detector struct {
 	MinSamples int      `json:"minSamples"`
 	MinDrop    float64  `json:"minDrop"`
 	Every      Duration `json:"every"`
+	// MaxWindow is how far back the current side may reach when Window holds fewer than MinSamples scores: a series
+	// scored a few times a day is then tested on its newest MinSamples scores instead of never. Default: half the
+	// baseline.
+	MaxWindow Duration `json:"maxWindow,omitempty"`
 }
 
 // Findings configures the findings pass and the verification of corrections (docs/rsi.md, sections 2 and 3).
@@ -158,6 +180,21 @@ type Findings struct {
 	VerifyWithin     Duration `json:"verifyWithin"`
 	MinAgreement     float64  `json:"minAgreement"`
 	RecalibrateEvery Duration `json:"recalibrateEvery"`
+	// MaxWindow is how far back a finding may reach when Window holds fewer than MinSessions sessions: a quiet series
+	// is then judged on its newest MinSessions sessions. Default 7 days, never under Window.
+	MaxWindow Duration `json:"maxWindow,omitempty"`
+	// MaxDrift gates a metric out of findings when its judge, re-scored on the golden cases and labelled sessions,
+	// has moved this far (mean absolute difference) from what people said, over at least DriftMinAnchors of them.
+	// Default 0.25; 1 turns the gate off.
+	MaxDrift float64 `json:"maxDrift,omitempty"`
+}
+
+// Golden configures the golden set: the sessions people checked, kept whole as cases (docs/golden.md).
+type Golden struct {
+	// Enabled false keeps no cases and scores no replays.
+	Enabled bool `json:"enabled"`
+	// MaxCases is how many cases one (tenant, kind) keeps; the oldest go first. Default 200.
+	MaxCases int `json:"maxCases,omitempty"`
 }
 
 // Sink is one notification target.
@@ -199,6 +236,7 @@ type Config struct {
 	Profiles []Profile `json:"profiles"`
 	Detector Detector  `json:"detector"`
 	Findings Findings  `json:"findings"`
+	Golden   Golden    `json:"golden"`
 	Sinks    []Sink    `json:"sinks"`
 	// Redact masks credentials and email addresses in trace text before it goes to a judge, the decision service or
 	// Vertex's managed evaluation. On unless the config turns it off.
@@ -260,7 +298,7 @@ func Load(path string) (*Config, error) {
 func Parse(b []byte) (*Config, error) {
 	// The findings pass is on unless the config turns it off, and a bool cannot tell "absent" from "false" after
 	// decoding.
-	c := Config{Findings: Findings{Enabled: true, RequireApproval: true}, Redact: redact.Defaults()}
+	c := Config{Findings: Findings{Enabled: true, RequireApproval: true}, Golden: Golden{Enabled: true}, Redact: redact.Defaults()}
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -307,6 +345,12 @@ func (c *Config) fillDefaults() {
 	if c.Detector.Every == 0 {
 		c.Detector.Every = Duration(10 * time.Minute)
 	}
+	if c.Detector.MaxWindow == 0 {
+		c.Detector.MaxWindow = c.Detector.Baseline / 2
+	}
+	if c.Detector.MaxWindow < c.Detector.Window {
+		c.Detector.MaxWindow = c.Detector.Window
+	}
 	f := &c.Findings
 	if f.Every == 0 {
 		f.Every = Duration(6 * time.Hour)
@@ -331,6 +375,18 @@ func (c *Config) fillDefaults() {
 	}
 	if f.RecalibrateEvery == 0 {
 		f.RecalibrateEvery = Duration(24 * time.Hour)
+	}
+	if f.MaxWindow == 0 {
+		f.MaxWindow = Duration(7 * 24 * time.Hour)
+	}
+	if f.MaxWindow < f.Window {
+		f.MaxWindow = f.Window
+	}
+	if f.MaxDrift == 0 {
+		f.MaxDrift = 0.25
+	}
+	if c.Golden.MaxCases == 0 {
+		c.Golden.MaxCases = 200
 	}
 	if c.DigestHourUTC == nil {
 		h := 8
@@ -362,6 +418,13 @@ func (c *Config) validate() error {
 	if c.Detector.Window >= c.Detector.Baseline {
 		return fmt.Errorf("online config: detector.window (%s) must be shorter than detector.baseline (%s)",
 			c.Detector.Window.D(), c.Detector.Baseline.D())
+	}
+	if c.Detector.MaxWindow >= c.Detector.Baseline {
+		return fmt.Errorf("online config: detector.maxWindow (%s) must be shorter than detector.baseline (%s)",
+			c.Detector.MaxWindow.D(), c.Detector.Baseline.D())
+	}
+	if c.Golden.MaxCases < 0 || c.Golden.MaxCases > 5000 {
+		return fmt.Errorf("online config: golden.maxCases must be 1..5000")
 	}
 	if c.Detector.MinSamples < 3 {
 		return fmt.Errorf("online config: detector.minSamples must be at least 3")
@@ -462,6 +525,9 @@ func (f Findings) validate() error {
 	}
 	if f.MinScore <= 0 || f.MinScore > 1 {
 		return fmt.Errorf("online config: findings.minScore must be in (0, 1]")
+	}
+	if f.MaxDrift < 0 || f.MaxDrift > 1 {
+		return fmt.Errorf("online config: findings.maxDrift must be in (0, 1]")
 	}
 	if f.MinAgreement <= 0 || f.MinAgreement > 1 {
 		return fmt.Errorf("online config: findings.minAgreement must be in (0, 1]")

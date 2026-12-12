@@ -116,7 +116,11 @@ func ensureOnlineSchema(db *sql.DB) error {
 		}
 	}
 	// How many invocations the score covered, so a session that grows after its score is scored again.
-	return addColumn(db, "online_evals", "invocations", "INTEGER NOT NULL DEFAULT 0")
+	if err := addColumn(db, "online_evals", "invocations", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	// Which judges scored the session (online.Profile.Judge), so a verification compares like with like.
+	return addColumn(db, "online_evals", "judge", "TEXT NOT NULL DEFAULT ''")
 }
 
 type onlineEvalRow struct {
@@ -134,7 +138,12 @@ type onlineEvalRow struct {
 	RunID       string
 	// Invocations the score covered.
 	Invocations int
+	// Judge is the scoring profile's Judge().
+	Judge string
 }
+
+// laneGolden marks the record of a golden replay: scored, but no part of the live series, the samples or the caps.
+const laneGolden = "golden"
 
 type onlineScoreRow struct {
 	Metric string
@@ -151,10 +160,10 @@ func (s *SQLiteStore) InsertOnlineEval(e onlineEvalRow, version, model string, s
 	defer holdTimer("InsertOnlineEval")()
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO online_evals
-		(session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons, judge_tokens, jev_calls, run_id, invocations)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons, judge_tokens, jev_calls, run_id, invocations, judge)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.SessionID, e.TraceID, e.AtMs, e.Tenant, e.Kind, e.Service, e.Profile, e.Lane, e.Reasons,
-		e.JudgeTokens, e.JevCalls, e.RunID, e.Invocations); err != nil {
+		e.JudgeTokens, e.JevCalls, e.RunID, e.Invocations, e.Judge); err != nil {
 		return err
 	}
 	// A session scored again replaces its scores: a metric its profile no longer has would otherwise linger.
@@ -201,7 +210,7 @@ type onlineSampledCount struct {
 
 // OnlineSampledSince counts the sessions scored since sinceMs by tenant and kind, for the daily caps at startup.
 func (s *SQLiteStore) OnlineSampledSince(sinceMs int64) ([]onlineSampledCount, error) {
-	rows, err := s.db.Query(`SELECT tenant, kind, COUNT(*) FROM online_evals WHERE at_ms >= ? GROUP BY tenant, kind`, sinceMs)
+	rows, err := s.db.Query(`SELECT tenant, kind, COUNT(*) FROM online_evals WHERE at_ms >= ? AND lane != 'golden' GROUP BY tenant, kind`, sinceMs)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +368,8 @@ func (s *SQLiteStore) OnlineScoredSince(sinceMs int64, limit int) []string {
 // empty metric pools every metric of the kind; an empty version takes every version. Verification reads its
 // "after" sessions this way.
 func (s *SQLiteStore) OnlineSamplesFor(tenant, kind, metric, version string, sinceMs, untilMs int64) ([]online.Sample, error) {
-	q := `SELECT s.session_id, s.at_ms, s.version, s.model, ` + truthScore + `, ` + truthHuman + truthFrom +
+	q := `SELECT s.session_id, s.at_ms, s.version, s.model, ` + truthScore + `, ` + truthHuman +
+		`, COALESCE((SELECT e.judge FROM online_evals e WHERE e.session_id = s.session_id), '')` + truthFrom +
 		` WHERE s.tenant = ? AND s.kind = ? AND s.at_ms >= ? AND s.at_ms < ? AND` + truthWhere
 	args := []any{tenant, kind, sinceMs, untilMs}
 	if metric != "" {
@@ -379,7 +389,7 @@ func (s *SQLiteStore) OnlineSamplesFor(tenant, kind, metric, version string, sin
 	for rows.Next() {
 		var sm online.Sample
 		var at int64
-		if err := rows.Scan(&sm.SessionID, &at, &sm.Version, &sm.Model, &sm.Score, &sm.Human, &sm.Note); err != nil {
+		if err := rows.Scan(&sm.SessionID, &at, &sm.Version, &sm.Model, &sm.Score, &sm.Human, &sm.Note, &sm.Judge); err != nil {
 			return nil, err
 		}
 		sm.At = time.UnixMilli(at)
@@ -515,9 +525,9 @@ func (s *SQLiteStore) PruneOnline(cutoff time.Time) error {
 func (s *SQLiteStore) OnlineEval(sessionID string) (onlineEvalRow, bool, error) {
 	var e onlineEvalRow
 	err := s.db.QueryRow(`SELECT session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons,
-		judge_tokens, jev_calls, run_id FROM online_evals WHERE session_id = ?`, sessionID).Scan(
+		judge_tokens, jev_calls, run_id, judge FROM online_evals WHERE session_id = ?`, sessionID).Scan(
 		&e.SessionID, &e.TraceID, &e.AtMs, &e.Tenant, &e.Kind, &e.Service, &e.Profile, &e.Lane, &e.Reasons,
-		&e.JudgeTokens, &e.JevCalls, &e.RunID)
+		&e.JudgeTokens, &e.JevCalls, &e.RunID, &e.Judge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return onlineEvalRow{}, false, nil
 	}
@@ -581,7 +591,7 @@ type onlineScoredCount struct {
 
 // OnlineScoredCounts counts the sessions scored since sinceMs per tenant and kind.
 func (s *SQLiteStore) OnlineScoredCounts(sinceMs int64) ([]onlineScoredCount, error) {
-	rows, err := s.db.Query(`SELECT tenant, kind, COUNT(*) FROM online_evals WHERE at_ms >= ?
+	rows, err := s.db.Query(`SELECT tenant, kind, COUNT(*) FROM online_evals WHERE at_ms >= ? AND lane != 'golden'
 		GROUP BY tenant, kind ORDER BY tenant, kind`, sinceMs)
 	if err != nil {
 		return nil, err

@@ -75,6 +75,34 @@ type MetricInfo struct {
 	Working         bool   `json:"working"`
 }
 
+// GoldenVersion is how the golden set did at one version it was replayed at.
+type GoldenVersion struct {
+	Version string `json:"version"`
+	// Cases is how many cases were replayed at the version; Mean the mean of all their scores.
+	Cases     int                `json:"cases"`
+	Mean      float64            `json:"mean"`
+	PerMetric map[string]float64 `json:"per_metric"`
+	At        time.Time          `json:"at"`
+}
+
+// GoldenResults is what get_golden_results answers: the golden set of one (tenant, kind), the versions it was
+// replayed at, oldest first, and one version against what came before it.
+type GoldenResults struct {
+	Tenant string `json:"tenant"`
+	Kind   string `json:"kind"`
+	// Cases is how many cases the set holds; Good how many of them are references.
+	Cases      int                      `json:"cases"`
+	Good       int                      `json:"good"`
+	Versions   []GoldenVersion          `json:"versions"`
+	Comparison *online.GoldenComparison `json:"comparison,omitempty"`
+}
+
+// GoldenCaseInput is the argument of add_golden_case (and the body of POST /api/online/golden).
+type GoldenCaseInput struct {
+	SessionID string `json:"sessionId"`
+	Note      string `json:"note,omitempty"`
+}
+
 // SweepReport is what run_findings answers: what one sweep of the findings pass did, as the difference it made
 // to the server's counters.
 type SweepReport struct {

@@ -58,7 +58,10 @@ Tools (all transports; tenant-scoped unless noted):
 | `list_threads` | `limit?`, `agent?`, `tenant?`, `since?`, `query?`: the declared threads (`ego.thread`; plain sessions are not threads), the one seen last first, with first and last seen, segment count, tokens and the newest score. A session of an always-on agent is a segment (`<thread>`, `<thread>~2`, …); `list_sessions` with `thread` lists them. |
 | `get_findings` | `kind?`, `state?` (open, corrected, resolved, stale; default open), `since?`: findings newest first. With `findings.requireApproval` (the default) `suggested_correction` is empty and `suggestion_withheld` is true until an admin approves that text in the Quality view; no MCP caller reads it before then. |
 | `register_correction` | `finding_id?`, `kind`, `what` (free text, ≤ 2000 chars), `version?` (the `service.version` the change ships as), `by?`: records a correction, marks the finding `corrected`, returns the correction with its verification window. |
-| `list_corrections` | `kind?`, `state?`: corrections with their verification. |
+| `list_corrections` | `kind?`, `state?` (pending, verified, failed, inconclusive): corrections with their verification. |
+| `get_golden_cases` | `kind?`, `tenant?`, `limit?`, `with_context?`: the golden cases as inputs to replay (`docs/golden.md`). |
+| `get_golden_results` | `kind`, `tenant?`, `version?`: the replays per version and one version against what came before. |
+| `add_golden_case`, `remove_golden_case` | `session_id`, `note?` / `case_id`: a case by hand, and its removal. For people; a sender's token is refused. |
 | `label_session` | `session_id`, `metric`, `verdict` (agree, disagree), `score?`, `note?`: stores a person's or agent-operator's verdict on a score. |
 | existing | `list_metrics`, `list_tenants`, `list_sessions`, `summarize_session`, `list_runs`, `get_run_results`; admin-only `list_role_bindings`, `set_role_binding`, `delete_role_binding`. |
 
@@ -119,16 +122,24 @@ A finding is written by the **findings pass** (`internal/online/findings.go`, wi
 - **Sampling.** A correction starts a change burst for its (tenant, kind) exactly as a new `service.version`
   does (`afterChangeSessions` boosted), so the verification window fills fast. If `version` is given, sessions
   before that version do not count toward verification.
-- **Verification.** On every detector tick, for each `pending` correction: `before` = the finding's evidence
+- **Verification.** On every detector tick, for each `pending` correction: `before` = the finding's
   window (or `detector.baseline` before the correction when there is no finding); `after` = scores since the
   correction (and at `version` when set). With at least `detector.minSamples` in `after`:
-  - `verified` when the after-mean exceeds the before-mean by at least `detector.minDrop / 2`, or the alert the
-    finding came from has resolved;
-  - `failed` when `after` has `minSamples` sessions and the mean did not improve by `minDrop / 2`,
+  - `verified` when the mean improved, or the alert the finding came from has resolved. Improved means a gain of at
+    least `detector.minDrop / 2` that is also more than 1.64 standard errors (one-sided, about 95%; `verification.z`):
+    a low window read again comes out higher by chance alone, and that is not a recovery;
+  - `failed` when `after` has `minSamples` sessions and the mean did not improve so,
     or `findings.verifyWithin` (default 48h) has elapsed;
   - otherwise it stays `pending` with the current numbers in `data.verification`.
   A verified correction resolves its finding; a failed one reopens it (`open`, with the correction kept in the
   finding's history), so the next loop iteration sees that the first attempt did not work.
+- **The same judges.** A session's scoring record keeps which judges scored it (`online_evals.judge`: the profile's
+  evaluators as configured, and a scoring revision raised when a release changes what a judge is shown). A correction
+  records the judges of its series at registration; `before` and `after` count only their scores. A window that ends
+  with too few of them while sessions were scored by other judges is **`inconclusive`**, not failed: it says nothing
+  about the change, the finding reopens, and the attempt in its history reads `inconclusive`.
+- **The golden set.** A correction with a `version` whose golden replay regressed (`docs/golden.md`) is `failed`
+  with the reason `the golden set regressed`, whatever the live mean did.
 - **Notify.** `ego.correction.v1` events `verified` and `failed` through every sink; generic
   `EvalCorrectionVerified` (info) / `EvalCorrectionFailed` (warning).
 
@@ -183,13 +194,24 @@ A label is the truth about one score, and ego counts it as such:
 - `label_session` takes the author from the caller's identity (`by` is empty in the no-login mode); it is not an argument. The `rsi_loop` prompt is registered by `mcptools.NewServer`, so stdio and `/mcp` serve the same text from `skills/embed.go`.
 - The UI offers the buttons on the expanded card of a completed session, not in a separate queue.
 
+**Quiet series.** A series scored a few times a day never held `findings.minSessions` sessions in `findings.window`,
+nor `detector.minSamples` scores in `detector.window`, so it got neither a finding nor an alert. Both now reach back:
+a finding is written from the window or, when that holds too few, from the newest `minSessions` sessions no older
+than `findings.maxWindow` (default 7 days); the detector's current side is the window or the newest `minSamples`
+scores no older than `detector.maxWindow` (default half the baseline). A busy series is read as before, and a series
+that stopped has no current scores, so its alert still resolves.
+
+**Golden cases and drift.** A label makes its session a golden case, every case is an anchor for as long as it is
+kept, and drift over `findings.maxDrift` gates the metric: `docs/golden.md`.
+
 ## 5. Config
 
 In the online config file (section 2 of `docs/online-evaluation.md`), all optional:
 
 ```json
 "findings": {"enabled": true, "every": "6h", "window": "24h", "minSessions": 8, "minScore": 0.7,
-             "maxSessions": 8, "verifyWithin": "48h", "requireApproval": true, "minAgreement": 0.7, "recalibrateEvery": "24h"}
+             "maxSessions": 8, "verifyWithin": "48h", "requireApproval": true, "minAgreement": 0.7, "recalibrateEvery": "24h",
+             "maxWindow": "168h", "maxDrift": 0.25}
 ```
 
 `enabled: false` keeps alerts and labels working and writes no findings; corrections can still be registered and
@@ -205,9 +227,11 @@ verified. Helm renders it from `online.findings` values.
 3. Decide one correction per finding: a prompt change, a tool-use rule, a new check in a skill. Keep it as small
    as the evidence allows. Ship it under a new `service.version`.
 4. `register_correction` with the finding id, what changed and the version.
+4a. Around the change, replay the golden set: `get_golden_cases`, run each case under the new version with
+   `ego.golden_case` on its spans, and read `get_golden_results`. A regression there is the change's own doing.
 5. Come back later (the verification window is in the reply). `list_corrections`: `verified` closes the
    finding; `failed` means the finding is open again with your attempt in its history, so try something else
-   or escalate to a person.
+   or escalate to a person; `inconclusive` means the judges changed and the attempt was not judged.
 6. Never label your own sessions; labels are for people.
 
 ## Phases

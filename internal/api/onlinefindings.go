@@ -271,12 +271,13 @@ func (e *OnlineEngine) writeFinding(ctx context.Context, now time.Time, key onli
 		return
 	}
 	mark := e.sessions.purgeMark()
-	from := now.Add(-cfg.Window.D())
-	samples, err := e.store.OnlineSamplesFor(key.Tenant, key.Kind, key.Metric, "", from.UnixMilli(), now.UnixMilli()+1)
+	all, err := e.store.OnlineSamplesFor(key.Tenant, key.Kind, key.Metric, "", now.Add(-cfg.MaxWindow.D()).UnixMilli(), now.UnixMilli()+1)
 	if err != nil {
 		logx.Errorf("online: finding samples: %v", err)
 		return
 	}
+	// The window, or for a quiet series its newest sessions back to findings.maxWindow.
+	samples, from := online.Recent(all, now, cfg)
 	stats := online.StatsOf(key, samples, cfg.MinScore)
 	evidence := e.evidenceFor(key, online.LowestSessions(samples, cfg.MaxSessions, cfg.MinScore))
 	if len(evidence) == 0 {
@@ -376,7 +377,7 @@ func (e *OnlineEngine) moveFinding(ctx context.Context, now time.Time, id, trigg
 	}
 	event := ""
 	if next, ok := online.NextFindingState(f.State, trigger); ok && next != f.State {
-		if trigger == online.TriggerFailed {
+		if trigger == online.TriggerFailed || trigger == online.TriggerInconclusive {
 			for _, h := range f.History {
 				if h.State == online.CorrectionPending {
 					next = f.State
@@ -543,7 +544,7 @@ func (e *OnlineEngine) runSweep(ctx context.Context, now time.Time) (rep mcptool
 		logx.Warnf("online: saving findings sweep time: %v", err)
 	}
 
-	rows, err := e.store.OnlineSamples(now.Add(-cfg.Window.D()).UnixMilli())
+	rows, err := e.store.OnlineSamples(now.Add(-cfg.MaxWindow.D()).UnixMilli())
 	if err != nil {
 		logx.Errorf("online: finding sweep samples: %v", err)
 		return
@@ -575,6 +576,10 @@ func (e *OnlineEngine) runSweep(ctx context.Context, now time.Time) (rep mcptool
 	}
 	for key, at := range since {
 		series[key] = online.ScoredAfter(series[key], at)
+	}
+	// Each series is judged on its window, or, when that is nearly empty, on its newest sessions (online.Recent).
+	for key, samples := range series {
+		series[key], _ = online.Recent(samples, now, cfg)
 	}
 
 	// Stale first: a finding that goes stale frees its series for the candidates below, which only matter if it
@@ -676,14 +681,31 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 	}
 	if finding != nil {
 		c.FindingID, c.Metric = finding.ID, finding.Metric
-		c.Verification.Before = online.VWindow{Mean: finding.Window.Mean, N: finding.Window.N}
+	}
+	base, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, "", now.Add(-e.conf().Detector.Baseline.D()).UnixMilli(), now.UnixMilli()+1)
+	if err != nil {
+		return nil, err
+	}
+	// The judges the series is scored by now: only their scores are the "before", and only theirs count after.
+	if len(base) > 0 {
+		c.Judge = base[len(base)-1].Judge
+	}
+	base, _ = online.SameJudge(base, c.Judge)
+	if finding != nil {
+		// The finding's own window, read again so the variance is known; the stored mean when its scores are gone.
+		var window []online.Sample
+		for _, sm := range base {
+			if !sm.At.Before(finding.Window.From) && !sm.At.After(finding.Window.To) {
+				window = append(window, sm)
+			}
+		}
+		c.Verification.Before = online.MeanOf(window)
+		if len(window) == 0 {
+			c.Verification.Before = online.VWindow{Mean: finding.Window.Mean, N: finding.Window.N}
+		}
 	}
 	if c.Verification.Before.N == 0 {
 		// No finding to read the "before" from: the detector's baseline span before now.
-		base, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, "", now.Add(-e.conf().Detector.Baseline.D()).UnixMilli(), now.UnixMilli()+1)
-		if err != nil {
-			return nil, err
-		}
 		c.Verification.Before = online.MeanOf(base)
 	}
 	c.Verification.WindowEnd = now.Add(e.conf().Findings.VerifyWithin.D()).UTC()
@@ -761,13 +783,20 @@ func (e *OnlineEngine) verifyOne(ctx context.Context, now time.Time, c *online.C
 	}
 	// The scores of the correction's series since it was made, and only at its version when it names one; an empty
 	// metric (a correction with no finding) pools every metric of the kind.
-	after, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, c.Version, c.CreatedAt.UnixMilli(), now.UnixMilli()+1)
+	scored, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, c.Version, c.CreatedAt.UnixMilli(), now.UnixMilli()+1)
 	if err != nil {
 		logx.Errorf("online: verifying %s: %v", c.ID, err)
 		return
 	}
+	// Scores by other judges than the "before" ones are another measure, not a recovery.
+	after, judgeChanged := online.SameJudge(scored, c.Judge)
+	var golden *online.GoldenComparison
+	if c.Version != "" {
+		golden = e.goldenComparison(c.Tenant, c.Kind, c.Version)
+	}
 	state, v := online.Verify(online.VerifyInput{
-		Before: c.Verification.Before, After: after, AlertResolved: alertResolved, Created: c.CreatedAt, Now: now,
+		Before: c.Verification.Before, After: after, AlertResolved: alertResolved, JudgeChanged: judgeChanged,
+		Golden: golden, Created: c.CreatedAt, Now: now,
 	}, e.conf().Detector, e.conf().Findings)
 
 	e.fmu.Lock()
@@ -776,7 +805,7 @@ func (e *OnlineEngine) verifyOne(ctx context.Context, now time.Time, c *online.C
 		e.fmu.Unlock()
 		return
 	}
-	if state == online.CorrectionPending && fresh.Verification.After == v.After && fresh.Verification.Reason == v.Reason {
+	if state == online.CorrectionPending && fresh.Verification.After == v.After && fresh.Verification.Reason == v.Reason && (fresh.Verification.Golden == nil) == (v.Golden == nil) {
 		e.fmu.Unlock()
 		return
 	}
@@ -798,10 +827,17 @@ func (e *OnlineEngine) verifyOne(ctx context.Context, now time.Time, c *online.C
 	if fresh.FindingID != "" {
 		note := fresh.Note()
 		trigger := online.TriggerVerified
-		if state == online.CorrectionFailed {
+		switch state {
+		case online.CorrectionFailed:
 			trigger = online.TriggerFailed
+		case online.CorrectionInconclusive:
+			trigger = online.TriggerInconclusive
 		}
 		e.moveFinding(ctx, now, fresh.FindingID, trigger, &note)
+	}
+	if state == online.CorrectionInconclusive {
+		// Nothing was decided about the change, so no verdict goes to the sinks; the reopened finding was announced.
+		return
 	}
 	if err := e.notifier.Correction(ctx, online.CorrectionPayloadOf(state, fresh, e.conf())); err != nil {
 		logx.Warnf("online: notifying correction %s: %v", fresh.ID, err)
@@ -819,7 +855,7 @@ func validFindingState(s string) bool {
 
 func validCorrectionState(s string) bool {
 	switch s {
-	case "", "all", online.CorrectionPending, online.CorrectionVerified, online.CorrectionFailed:
+	case "", "all", online.CorrectionPending, online.CorrectionVerified, online.CorrectionFailed, online.CorrectionInconclusive:
 		return true
 	}
 	return false
@@ -1003,7 +1039,7 @@ func (e *OnlineEngine) Corrections(info RoleInfo, kind, state string) ([]online.
 		return nil, errAgentScopedOnline
 	}
 	if !validCorrectionState(state) {
-		return nil, &statusError{400, "state is pending, verified, failed or all"}
+		return nil, &statusError{400, "state is pending, verified, failed, inconclusive or all"}
 	}
 	rows, err := e.store.OnlineCorrections(allStates(state), kind, maxListed)
 	if err != nil {

@@ -410,6 +410,50 @@ func Tools(b Backend, o Options) []server.ServerTool {
 				mcp.Description("Why, in a sentence (at most 1000 characters).")),
 		), Handler: labelSessionHandler(b)},
 
+		server.ServerTool{Tool: mcp.NewTool("get_golden_cases",
+			hints(true, false, true, false),
+			mcp.WithDescription("The golden set of your tenant: the sessions a person checked, kept as cases. Each case "+
+				"gives the inputs to replay (the user's message of every turn, and with with_context the documents the "+
+				"turn was given), never the recorded answer. good says the recorded answer is a reference people "+
+				"accepted; a case that is not good is a known failure. Replay a case by running its turns through "+
+				"yourself in a new session whose spans carry the attribute ego.golden_case = case_id, under the "+
+				"service.version you are testing; ego scores the replay against the case and keeps it out of your "+
+				"live scores. Read the outcome with get_golden_results."),
+			mcp.WithString("kind", mcp.Description("Only cases of this call kind.")),
+			mcp.WithString("tenant", mcp.Description("The tenant. Implied by a token limited to one tenant.")),
+			mcp.WithNumber("limit", mcp.DefaultNumber(20), mcp.Description("Most cases to return, last updated first (at most 500).")),
+			mcp.WithBoolean("with_context", mcp.Description("Include each turn's context documents. They can be large.")),
+		), Handler: getGoldenCasesHandler(b)},
+
+		server.ServerTool{Tool: mcp.NewTool("get_golden_results",
+			hints(true, false, true, false),
+			mcp.WithDescription("How the golden set of one kind did at every service.version it was replayed at, oldest "+
+				"first, and one version (the newest unless you name one) against what came before it: the same inputs "+
+				"answered twice, so the difference is yours. verdict is ok, improved, regressed or no_baseline (fewer "+
+				"than three shared scores); regressed lists the cases and metrics that fell. Replay the set and read "+
+				"this before you register a correction: ego fails a correction whose version regressed here."),
+			mcp.WithString("kind", mcp.Required(), mcp.Description("The call kind.")),
+			mcp.WithString("tenant", mcp.Description("The tenant. Implied by a token limited to one tenant.")),
+			mcp.WithString("version", mcp.Description("The service.version to compare. Omit for the one replayed last.")),
+		), Handler: getGoldenResultsHandler(b)},
+
+		server.ServerTool{Tool: mcp.NewTool("add_golden_case",
+			hints(false, false, true, false),
+			mcp.WithDescription("Make an online-scored session a golden case by hand: its conversation is kept whole and "+
+				"its scores are taken as ones a person stands behind (labels already given win). A label on a session "+
+				"makes it a case by itself; this is for a session that needs no correction of its scores. For people: "+
+				"an agent does not choose its own references, and a sender's token is refused."),
+			mcp.WithString("session_id", mcp.Required(), mcp.Description("An online-scored session.")),
+			mcp.WithString("note", mcp.Description("Why this session is a case, at most 1000 characters.")),
+		), Handler: addGoldenCaseHandler(b)},
+
+		server.ServerTool{Tool: mcp.NewTool("remove_golden_case",
+			hints(false, true, true, false),
+			mcp.WithDescription("Remove a golden case and the scores of its replays. The session and its labels stay. "+
+				"For people; a sender's token is refused."),
+			mcp.WithString("case_id", mcp.Required(), mcp.Description("The case, as get_golden_cases lists it.")),
+		), Handler: removeGoldenCaseHandler(b)},
+
 		server.ServerTool{Tool: mcp.NewTool("list_corrections",
 			readsEgo,
 			mcp.WithDescription("The corrections registered for your tenants, newest first, each with its verification: the "+
@@ -956,6 +1000,61 @@ func labelSessionHandler(b Backend) server.ToolHandlerFunc {
 			in.Score = &score
 		}
 		out, err := b.LabelSession(ctx, in)
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func getGoldenCasesHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		out, err := b.GoldenCases(ctx, req.GetString("tenant", ""), req.GetString("kind", ""), req.GetInt("limit", 20), req.GetBool("with_context", false))
+		if err != nil {
+			return toolError(err)
+		}
+		if out == nil {
+			out = []online.GoldenReplay{}
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func getGoldenResultsHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		kind, err := req.RequireString("kind")
+		if err != nil {
+			return toolError(err)
+		}
+		out, err := b.GoldenResults(ctx, req.GetString("tenant", ""), kind, req.GetString("version", ""))
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func addGoldenCaseHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("session_id")
+		if err != nil {
+			return toolError(err)
+		}
+		out, err := b.AddGoldenCase(ctx, GoldenCaseInput{SessionID: id, Note: req.GetString("note", "")})
+		if err != nil {
+			return toolError(err)
+		}
+		return mcp.NewToolResultStructuredOnly(out), nil
+	}
+}
+
+func removeGoldenCaseHandler(b Backend) server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := req.RequireString("case_id")
+		if err != nil {
+			return toolError(err)
+		}
+		out, err := b.RemoveGoldenCase(ctx, id)
 		if err != nil {
 			return toolError(err)
 		}

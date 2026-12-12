@@ -373,3 +373,8 @@ online:
     # Used by the label gate and anchor re-scoring (later phase).
     minAgreement: 0.7
     recalibrateEvery: 24h
+    # A quiet series is judged on its newest minSessions sessions no older than
+    # this. A metric whose judge drifted further than maxDrift from its anchors
+    # (labelled sessions and golden cases) writes no findings.
+    maxWindow: 168h
+    maxDrift: 0.25

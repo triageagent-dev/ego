@@ -1,6 +1,9 @@
 package online
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // Corrections record what an agent (or a person) changed in answer to a finding, and ego's verdict on whether the
 // scores recovered (docs/rsi.md, section 3).
@@ -10,7 +13,14 @@ const (
 	CorrectionPending  = "pending"
 	CorrectionVerified = "verified"
 	CorrectionFailed   = "failed"
+	// CorrectionInconclusive: the window ended without scores the "before" can be compared with, because the judges
+	// changed meanwhile. It says nothing about the change, so the finding reopens without a failed attempt.
+	CorrectionInconclusive = "inconclusive"
 )
+
+// verifyZ is how many standard errors the gain must exceed (one-sided, about 95%): a mean that moved by less than
+// its own noise is not a recovery.
+const verifyZ = 1.64
 
 // Limits on a registered correction.
 const (
@@ -29,6 +39,9 @@ const (
 type VWindow struct {
 	Mean float64 `json:"mean"`
 	N    int     `json:"n"`
+	// Var is the sample variance of the scores (0 with fewer than two, and on a correction recorded before it was
+	// kept).
+	Var float64 `json:"var,omitempty"`
 }
 
 // Verification is the numbers behind a correction's verdict. Before is fixed when the correction is registered;
@@ -40,12 +53,18 @@ type Verification struct {
 	WindowEnd time.Time `json:"window_end"`
 	// Reason says in a few words why the verdict is what it is.
 	Reason string `json:"reason,omitempty"`
+	// Z is the gain in standard errors, once both sides have scores.
+	Z float64 `json:"z,omitempty"`
+	// Golden is the replay of the golden set at the correction's version against the one before it, when there is one.
+	Golden *GoldenComparison `json:"golden,omitempty"`
 }
 
 // CorrectionData is the JSON in online_corrections.data.
 type CorrectionData struct {
-	What         string       `json:"what"`
-	By           string       `json:"by,omitempty"`
+	What string `json:"what"`
+	By   string `json:"by,omitempty"`
+	// Judge is Profile.Judge of the scores the "before" was read from; only scores of the same judges count after.
+	Judge        string       `json:"judge,omitempty"`
 	Verification Verification `json:"verification"`
 }
 
@@ -77,11 +96,24 @@ func MeanOf(samples []Sample) VWindow {
 	if len(samples) == 0 {
 		return VWindow{}
 	}
-	var sum float64
-	for _, s := range samples {
-		sum += s.Score
+	m, v := meanVar(samples)
+	return VWindow{Mean: m, N: len(samples), Var: v}
+}
+
+// SameJudge keeps the samples scored by the judges named (every sample when judge is ""), and reports whether any
+// were left out: scores of other judges exist.
+func SameJudge(samples []Sample, judge string) (kept []Sample, others bool) {
+	if judge == "" {
+		return samples, false
 	}
-	return VWindow{Mean: sum / float64(len(samples)), N: len(samples)}
+	for _, s := range samples {
+		if s.Judge == judge {
+			kept = append(kept, s)
+		} else {
+			others = true
+		}
+	}
+	return kept, others
 }
 
 // VerifyInput is one pending correction at one tick.
@@ -91,23 +123,39 @@ type VerifyInput struct {
 	After []Sample
 	// AlertResolved is true when the alert the finding came from has resolved.
 	AlertResolved bool
-	Created, Now  time.Time
+	// JudgeChanged is true when sessions were scored after the correction by other judges than the "before" ones.
+	JudgeChanged bool
+	// Golden is the golden set replayed at the correction's version, nil when it was not replayed.
+	Golden       *GoldenComparison
+	Created, Now time.Time
 }
 
 // Verify decides a pending correction. With at least det.MinSamples sessions after it: verified when the mean
 // improved by det.MinDrop/2 or the alert resolved, failed otherwise. With fewer it stays pending until
-// f.VerifyWithin has elapsed, then fails. A correction with no baseline (nothing scored before it) is compared with
+// f.VerifyWithin has elapsed, then fails. "Improved" is a gain of det.MinDrop/2 that is also more than verifyZ standard
+// errors: a low window read again comes out higher by chance alone, and that is not a recovery. A golden set that
+// regressed at the correction's version fails it whatever the live mean did; a window that ended with the judges
+// changed is inconclusive. A correction with no baseline (nothing scored before it) is compared with
 // f.MinScore instead, the only bar left.
 func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verification) {
 	after := MeanOf(in.After)
-	v = Verification{Before: in.Before, After: after, WindowEnd: in.Created.Add(f.VerifyWithin.D())}
+	v = Verification{Before: in.Before, After: after, WindowEnd: in.Created.Add(f.VerifyWithin.D()), Golden: in.Golden}
 	var improved bool
 	if in.Before.N == 0 {
 		improved = after.N > 0 && after.Mean >= f.MinScore
 	} else {
-		improved = after.Mean-in.Before.Mean >= det.MinDrop/2-improvementEpsilon
+		gain := after.Mean - in.Before.Mean
+		se := math.Max(math.Sqrt(in.Before.Var/float64(in.Before.N)+after.Var/float64(max(after.N, 1))), 0.01)
+		if after.N > 0 {
+			v.Z = gain / se
+		}
+		improved = gain >= det.MinDrop/2-improvementEpsilon && v.Z >= verifyZ
 	}
 	switch {
+	case in.Golden != nil && in.Golden.Verdict == GoldenRegressed:
+		// The same inputs answered worse at the new version: whatever the live mean did, the change is not a fix.
+		v.Reason = "the golden set regressed"
+		return CorrectionFailed, v
 	case after.N >= det.MinSamples && (improved || in.AlertResolved):
 		v.Reason = "the mean improved"
 		if !improved {
@@ -117,6 +165,9 @@ func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verificat
 	case after.N >= det.MinSamples:
 		v.Reason = "the mean did not improve enough"
 		return CorrectionFailed, v
+	case !in.Now.Before(v.WindowEnd) && in.JudgeChanged:
+		v.Reason = "the judges changed during the window, so the scores before and after are not comparable"
+		return CorrectionInconclusive, v
 	case !in.Now.Before(v.WindowEnd):
 		v.Reason = "too few sessions were scored before the window ended"
 		return CorrectionFailed, v
