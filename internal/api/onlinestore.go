@@ -119,8 +119,8 @@ func ensureOnlineSchema(db *sql.DB) error {
 	if err := addColumn(db, "online_evals", "invocations", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
-	// Which judges scored the session (online.Profile.Judge), so a verification compares like with like.
-	return addColumn(db, "online_evals", "judge", "TEXT NOT NULL DEFAULT ''")
+	// Which judge made each score (online.Profile.JudgeOf), so a verification compares like with like.
+	return addColumn(db, "online_scores", "judge", "TEXT NOT NULL DEFAULT ''")
 }
 
 type onlineEvalRow struct {
@@ -138,8 +138,6 @@ type onlineEvalRow struct {
 	RunID       string
 	// Invocations the score covered.
 	Invocations int
-	// Judge is the scoring profile's Judge().
-	Judge string
 }
 
 // laneGolden marks the record of a golden replay: scored, but no part of the live series, the samples or the caps.
@@ -149,6 +147,8 @@ type onlineScoreRow struct {
 	Metric string
 	Score  *float64
 	Status string
+	// Judge is the scoring profile's JudgeOf(Metric).
+	Judge string
 }
 
 // InsertOnlineEval writes one scored session and its scores.
@@ -160,10 +160,10 @@ func (s *SQLiteStore) InsertOnlineEval(e onlineEvalRow, version, model string, s
 	defer holdTimer("InsertOnlineEval")()
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO online_evals
-		(session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons, judge_tokens, jev_calls, run_id, invocations, judge)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons, judge_tokens, jev_calls, run_id, invocations)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.SessionID, e.TraceID, e.AtMs, e.Tenant, e.Kind, e.Service, e.Profile, e.Lane, e.Reasons,
-		e.JudgeTokens, e.JevCalls, e.RunID, e.Invocations, e.Judge); err != nil {
+		e.JudgeTokens, e.JevCalls, e.RunID, e.Invocations); err != nil {
 		return err
 	}
 	// A session scored again replaces its scores: a metric its profile no longer has would otherwise linger.
@@ -176,9 +176,9 @@ func (s *SQLiteStore) InsertOnlineEval(e onlineEvalRow, version, model string, s
 			score = sql.NullFloat64{Float64: *sc.Score, Valid: true}
 		}
 		if _, err := tx.Exec(`INSERT OR REPLACE INTO online_scores
-			(session_id, at_ms, tenant, kind, version, model, metric, score, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			e.SessionID, e.AtMs, e.Tenant, e.Kind, version, model, sc.Metric, score, sc.Status); err != nil {
+			(session_id, at_ms, tenant, kind, version, model, metric, score, status, judge)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.SessionID, e.AtMs, e.Tenant, e.Kind, version, model, sc.Metric, score, sc.Status, sc.Judge); err != nil {
 			return err
 		}
 	}
@@ -368,8 +368,7 @@ func (s *SQLiteStore) OnlineScoredSince(sinceMs int64, limit int) []string {
 // empty metric pools every metric of the kind; an empty version takes every version. Verification reads its
 // "after" sessions this way.
 func (s *SQLiteStore) OnlineSamplesFor(tenant, kind, metric, version string, sinceMs, untilMs int64) ([]online.Sample, error) {
-	q := `SELECT s.session_id, s.at_ms, s.version, s.model, ` + truthScore + `, ` + truthHuman +
-		`, COALESCE((SELECT e.judge FROM online_evals e WHERE e.session_id = s.session_id), '')` + truthFrom +
+	q := `SELECT s.session_id, s.at_ms, s.version, s.model, ` + truthScore + `, ` + truthHuman + `, s.judge` + truthFrom +
 		` WHERE s.tenant = ? AND s.kind = ? AND s.at_ms >= ? AND s.at_ms < ? AND` + truthWhere
 	args := []any{tenant, kind, sinceMs, untilMs}
 	if metric != "" {
@@ -525,9 +524,9 @@ func (s *SQLiteStore) PruneOnline(cutoff time.Time) error {
 func (s *SQLiteStore) OnlineEval(sessionID string) (onlineEvalRow, bool, error) {
 	var e onlineEvalRow
 	err := s.db.QueryRow(`SELECT session_id, trace_id, at_ms, tenant, kind, service, profile, lane, reasons,
-		judge_tokens, jev_calls, run_id, judge FROM online_evals WHERE session_id = ?`, sessionID).Scan(
+		judge_tokens, jev_calls, run_id, invocations FROM online_evals WHERE session_id = ?`, sessionID).Scan(
 		&e.SessionID, &e.TraceID, &e.AtMs, &e.Tenant, &e.Kind, &e.Service, &e.Profile, &e.Lane, &e.Reasons,
-		&e.JudgeTokens, &e.JevCalls, &e.RunID, &e.Judge)
+		&e.JudgeTokens, &e.JevCalls, &e.RunID, &e.Invocations)
 	if errors.Is(err, sql.ErrNoRows) {
 		return onlineEvalRow{}, false, nil
 	}

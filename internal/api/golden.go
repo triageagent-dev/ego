@@ -54,7 +54,7 @@ func goldenCaseOf(spans []*tracepkg.Span) string {
 func (e *OnlineEngine) judgesKey() string {
 	var parts []string
 	for _, p := range e.conf().Profiles {
-		parts = append(parts, p.Key()+"="+p.Judge())
+		parts = append(parts, p.Key()+"="+p.Judges())
 	}
 	sort.Strings(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, ";")))
@@ -118,38 +118,61 @@ func (e *OnlineEngine) caseOfSession(rec onlineEvalRow, now time.Time) (*online.
 	return c, true
 }
 
+// grown reports whether the session was scored again over more turns than the case holds: its case, its scores and
+// what people said of them describe a conversation that has since gone on.
+func grown(c *online.GoldenCase, rec onlineEvalRow) bool {
+	return len(c.Conversation) < online.MaxGoldenTurns && rec.Invocations > len(c.Conversation)
+}
+
+// caseFor returns the case of a scored session to fold a verdict into: the stored one, built again from the trace
+// when the session has grown since (its id and creation kept, its truth dropped: it was said of fewer turns), or a
+// new one. ok is false when there is nothing to keep. Call with gmu held.
+func (e *OnlineEngine) caseFor(rec onlineEvalRow, now time.Time) (c *online.GoldenCase, isNew, ok bool) {
+	stored, exists, err := e.store.GoldenCaseOfSession(rec.SessionID)
+	if err != nil {
+		logx.Warnf("golden: reading the case of %s: %v", rec.SessionID, err)
+		return nil, false, false
+	}
+	if exists && !grown(stored, rec) {
+		return stored, false, true
+	}
+	fresh, built := e.caseOfSession(rec, now)
+	if !built {
+		// The trace is gone: the stored case, if any, is still what there is.
+		return stored, false, exists
+	}
+	if exists {
+		fresh.ID, fresh.CreatedAt, fresh.Source, fresh.By = stored.ID, stored.CreatedAt, stored.Source, stored.By
+		return fresh, false, true
+	}
+	return fresh, true, true
+}
+
 // promoteLabel makes the labelled session a golden case, or folds the label into the case it already is. A case
 // left with no score a person stands behind is removed. It never fails the label: what goes wrong is logged.
 func (e *OnlineEngine) promoteLabel(l *online.Label, rec onlineEvalRow) {
 	if !e.conf().Golden.Enabled || rec.Lane == laneGolden {
 		return
 	}
-	c, ok, err := e.store.GoldenCaseOfSession(l.SessionID)
-	if err != nil {
-		logx.Warnf("golden: reading the case of %s: %v", l.SessionID, err)
+	e.gmu.Lock()
+	defer e.gmu.Unlock()
+	c, isNew, ok := e.caseFor(rec, l.CreatedAt)
+	if !ok {
 		return
 	}
-	if !ok {
+	if isNew {
 		if l.Verdict == online.VerdictDisagree && l.Score == nil {
 			return // nothing a person stands behind yet
-		}
-		if c, ok = e.caseOfSession(rec, l.CreatedAt); !ok {
-			return
 		}
 		c.Source, c.By = online.GoldenFromLabel, l.By
 	}
 	c.ApplyLabel(*l, e.conf().Findings.MinScore)
-	// The person's own score is also the record a replay is first compared with.
-	if s, has := c.Truth[l.Metric]; has {
-		if c.Scores == nil {
-			c.Scores = map[string]float64{}
-		}
-		c.Scores[l.Metric] = s
-	}
 	c.UpdatedAt = l.CreatedAt
 	if len(c.Truth) == 0 && c.Source == online.GoldenFromLabel {
-		if err := e.store.DeleteGoldenCase(c.ID); err != nil {
-			logx.Warnf("golden: removing case %s: %v", c.ID, err)
+		if !isNew {
+			if err := e.store.DeleteGoldenCase(c.ID); err != nil {
+				logx.Warnf("golden: removing case %s: %v", c.ID, err)
+			}
 		}
 		return
 	}
@@ -282,7 +305,7 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 	if err := e.store.InsertOnlineEval(onlineEvalRow{
 		SessionID: sessionID, TraceID: f.TraceID, AtMs: now.UnixMilli(), Tenant: f.Tenant, Kind: f.Kind, Service: f.Service,
 		Profile: p.Key(), Lane: laneGolden, Reasons: "golden:" + c.ID, JudgeTokens: actual.JudgeTokens, JevCalls: actual.JevCalls,
-		RunID: runID, Invocations: covered, Judge: p.Judge(),
+		RunID: runID, Invocations: covered,
 	}, f.Version, f.Model, nil); err != nil {
 		logx.Errorf("golden: storing the record of %s: %v", sessionID, err)
 	}
@@ -308,26 +331,28 @@ func (e *OnlineEngine) goldenComparison(tenant, kind, version string) *online.Go
 	if err != nil || len(scores) == 0 {
 		return nil
 	}
-	cases, err := e.store.GoldenCases(tenant, kind, maxGoldenListed, false)
+	cases, err := e.store.GoldenSeriesCases(tenant, kind)
 	if err != nil {
 		return nil
 	}
 	return online.CompareGolden(scores, recordedScores(cases), version, e.conf().Detector.MinDrop)
 }
 
-// goldenTenant resolves the tenant of a call: the one named, or the only one the role has.
-func goldenTenant(info RoleInfo, tenant string) (string, error) {
+// goldenTenant resolves the tenant of a call: the one named, or the only one the role has. named is false when
+// neither gives one, which for a list means every tenant the role may see. The empty tenant is a tenant (sessions
+// sent with no tenant label), so it cannot be told from "not named" by its value.
+func goldenTenant(info RoleInfo, tenant string) (key string, named bool, err error) {
 	tenant = strings.TrimSpace(tenant)
 	if tenant == "" {
 		if t, ok := singleTenant(info); ok {
-			return t, nil
+			return t, true, nil
 		}
-		return "", nil
+		return "", false, nil
 	}
 	if !info.AllowsAnyTenant([]string{tenant}) {
-		return "", notFound("tenant")
+		return "", false, notFound("tenant")
 	}
-	return tenant, nil
+	return tenant, true, nil
 }
 
 func (e *OnlineEngine) goldenReady(info RoleInfo) error {
@@ -355,25 +380,41 @@ func (e *OnlineEngine) GoldenCases(info RoleInfo, tenant, kind string, limit int
 	return out, nil
 }
 
+// goldenRows reads the cases a role may see, last updated first. The role is applied to the ids before any case is
+// loaded, so a sender's agent gets its own cases however many other tenants keep, and only limit conversations are
+// read.
 func (e *OnlineEngine) goldenRows(info RoleInfo, tenant, kind string, limit int, whole bool) ([]*online.GoldenCase, error) {
 	if err := e.goldenReady(info); err != nil {
 		return nil, err
 	}
-	tenant, err := goldenTenant(info, tenant)
+	tenant, named, err := goldenTenant(info, tenant)
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > maxGoldenListed {
 		limit = maxGoldenListed
 	}
-	// The role is checked on every row, so a list over several tenants reads the bound and cuts after.
-	rows, err := e.store.GoldenCases(tenant, strings.TrimSpace(kind), maxGoldenListed, whole)
+	keys, err := e.store.GoldenCaseKeys(tenant, named, strings.TrimSpace(kind))
 	if err != nil {
 		return nil, err
 	}
-	rows = filterByTenant(rows, info, func(c *online.GoldenCase) string { return c.Tenant })
-	if len(rows) > limit {
-		rows = rows[:limit]
+	keys = filterByTenant(keys, info, func(k goldenKey) string { return k.Tenant })
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	rows := make([]*online.GoldenCase, 0, len(keys))
+	for _, k := range keys {
+		get := e.store.GoldenCaseLight
+		if whole {
+			get = e.store.GoldenCase
+		}
+		c, ok, err := get(k.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			rows = append(rows, c)
+		}
 	}
 	return rows, nil
 }
@@ -423,14 +464,13 @@ func (e *OnlineEngine) AddGoldenCase(info RoleInfo, by, sessionID, note string) 
 		return nil, notFound("scored session")
 	}
 	now := e.now()
-	c, exists, err := e.store.GoldenCaseOfSession(sessionID)
-	if err != nil {
-		return nil, err
+	e.gmu.Lock()
+	defer e.gmu.Unlock()
+	c, isNew, ok := e.caseFor(rec, now)
+	if !ok {
+		return nil, &statusError{http.StatusConflict, "the session has no conversation to keep, or one too long for a case"}
 	}
-	if !exists {
-		if c, ok = e.caseOfSession(rec, now); !ok {
-			return nil, &statusError{http.StatusConflict, "the session has no conversation to keep, or one too long for a case"}
-		}
+	if isNew {
 		c.Source = online.GoldenManual
 	}
 	if len(c.Scores) == 0 {
@@ -452,7 +492,7 @@ func (e *OnlineEngine) AddGoldenCase(info RoleInfo, by, sessionID, note string) 
 		c.Notes[""] = note
 	}
 	c.By, c.UpdatedAt = clipRunes(strings.TrimSpace(by), online.MaxLabelByChars), now.UTC()
-	c.Good = online.IsGood(c.Truth, e.conf().Findings.MinScore)
+	c.Good = online.IsGood(c.Truth, c.Scores, e.conf().Findings.MinScore)
 	if err := e.store.UpsertGoldenCase(c); err != nil {
 		return nil, err
 	}
@@ -494,14 +534,15 @@ func (e *OnlineEngine) GoldenResults(info RoleInfo, tenant, kind, version string
 	if kind == "" {
 		return nil, &statusError{http.StatusBadRequest, "kind is required"}
 	}
-	tenant, err := goldenTenant(info, tenant)
+	tenant, named, err := goldenTenant(info, tenant)
 	if err != nil {
 		return nil, err
 	}
-	if tenant == "" {
+	// Not named: only a role with no tenant limit may mean the empty tenant, the one of sessions sent with no label.
+	if !named && info.TenantScoped() {
 		return nil, &statusError{http.StatusBadRequest, "tenant is required: name it, or use a token limited to one tenant"}
 	}
-	cases, err := e.store.GoldenCases(tenant, kind, maxGoldenListed, false)
+	cases, err := e.store.GoldenSeriesCases(tenant, kind)
 	if err != nil {
 		return nil, err
 	}

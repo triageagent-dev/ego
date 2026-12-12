@@ -27,11 +27,14 @@ memory limit and the 90 days of online rows do not remove it.
 - **By hand.** `add_golden_case` (`POST /api/online/golden` `{sessionId, note?}`) takes the session's scores as they
   are: the person stands behind them. `remove_golden_case` (`DELETE /api/online/golden/{id}`) deletes a case and the
   scores of its replays; the session and its labels stay.
-- **good.** A case is good when every score in its truth is at or above `findings.minScore`: its conversation is then
-  an answer to match. A case that is not good is a known failure: an anchor for the judges and an input to replay, not
+- **good.** A case is good when no score of the session is below `findings.minScore`, counting for each metric the
+  person's score where there is one and the judge's otherwise, and at least one is a person's: its conversation is then
+  an answer to match. One agreed metric does not make a session with another failing score a reference. A case that is not good is a known failure: an anchor for the judges and an input to replay, not
   a reference.
 - **Who.** A member or an admin, for the tenants the role may see. A sender's ingest token is refused, as for a
   label: the agent under evaluation does not choose its own references.
+- **A session that grew.** When a chat is scored again over more turns and then labelled, its case is built again
+  from the trace (same id): the conversation, the scores and the truth are of the longer session.
 - **How many.** A (tenant, kind) keeps the `golden.maxCases` (default 200) cases updated last. A session longer than
   1 MiB of conversation is not made a case.
 - A purge of a session or a tenant removes its cases; a merge of tenants moves them.
@@ -89,13 +92,17 @@ when the trace is gone. It runs every `findings.recalibrateEvery`, and at once w
 a rubric, a judge model or the scoring revision of a profile), so a new judge is measured against the anchors before
 its scores drive anything.
 
-Drift now acts: a metric whose drift is over `findings.maxDrift` (default 0.25) across at least 5 anchors writes no
-findings until a pass brings it back (`labels.perMetric[metric].driftGated` in `/api/online/status`).
+Drift now acts, per tenant like the agreement gate: a metric whose drift over one tenant's anchors is above
+`findings.maxDrift` (default 0.25) across at least 5 of them writes no findings for that tenant; another tenant's
+anchors gate nothing there. The gate holds only for a drift measured on the judges in force and within the last three
+pass intervals, so a measurement no pass can refresh ages out. `labels.perMetric[metric].driftGated` in
+`/api/online/status` says a tenant is gated; `drift` there stays the figure over every anchor of the metric.
 
 ## 6. As an eval set
 
-The good cases of each (tenant, kind) are also an eval set, `golden:<tenant>:<kind>`: `GET /api/evalsets` lists them
-after the saved ones, `GET /api/evalsets/{id}` returns one, and `POST /api/evaluate` takes it as `eval_set_id`, so an
+The good cases of each (tenant, kind) are also an eval set. Its id is `golden:` and the pair encoded (base64url of
+tenant, a zero byte, kind), since a tenant key holds a slash and the id travels in a URL path; its name reads
+`golden · <tenant> · <kind>`. At most the 500 cases updated last are in it. `GET /api/evalsets` lists them after the saved ones, `GET /api/evalsets/{id}` returns one, and `POST /api/evaluate` takes it as `eval_set_id`, so an
 interactive run over stored sessions can use it. An id of that shape cannot be saved. With several cases a trace is
 matched to the case whose first user message it shares (case and white space aside); a trace that matches none has no
 reference and the comparison metrics say so, where an earlier build compared it with the first case.

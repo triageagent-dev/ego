@@ -128,14 +128,17 @@ A finding is written by the **findings pass** (`internal/online/findings.go`, wi
   - `verified` when the mean improved, or the alert the finding came from has resolved. Improved means a gain of at
     least `detector.minDrop / 2` that is also more than 1.64 standard errors (one-sided, about 95%; `verification.z`):
     a low window read again comes out higher by chance alone, and that is not a recovery;
-  - `failed` when `after` has `minSamples` sessions and the mean did not improve so,
-    or `findings.verifyWithin` (default 48h) has elapsed;
+  - `failed` when `after` has `minSamples` sessions and the mean did not gain `minDrop / 2`,
+    or `findings.verifyWithin` (default 48h) has elapsed. A gain that is there but not yet clear of the noise stays
+    `pending` for the rest of the window, since more sessions may clear it;
   - otherwise it stays `pending` with the current numbers in `data.verification`.
   A verified correction resolves its finding; a failed one reopens it (`open`, with the correction kept in the
   finding's history), so the next loop iteration sees that the first attempt did not work.
-- **The same judges.** A session's scoring record keeps which judges scored it (`online_evals.judge`: the profile's
-  evaluators as configured, and a scoring revision raised when a release changes what a judge is shown). A correction
-  records the judges of its series at registration; `before` and `after` count only their scores. A window that ends
+- **The same judge.** Every score keeps which judge made it (`online_scores.judge`: the metric's own evaluator as
+  configured, without its pass threshold, and a scoring revision raised when a release changes what a judge is
+  shown; editing another evaluator of the job changes nothing). A correction of a finding records the judge of its
+  metric at registration; `before` and `after` count only that judge's scores, and when the finding was written by
+  an earlier judge the `before` is the series' baseline under the present one. A window that ends
   with too few of them while sessions were scored by other judges is **`inconclusive`**, not failed: it says nothing
   about the change, the finding reopens, and the attempt in its history reads `inconclusive`.
 - **A gated judge.** While the correction's metric is gated (people disagree with its judge, or it drifted from its

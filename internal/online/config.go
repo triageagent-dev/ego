@@ -99,16 +99,46 @@ func (p Profile) Key() string {
 // scores before and after are not one series for a verification.
 const ScoringRevision = 1
 
-// Judge identifies how the profile scores: its evaluators as configured and the scoring revision. Two scores with
-// different values were not made by the same judges, and a verification does not compare them.
-func (p Profile) Judge() string {
+// JudgeOf identifies the judge of one metric of the profile: the evaluator that produces it, as configured, without
+// its pass threshold (which changes no score), with the turns it is shown and the scoring revision. Two scores of a
+// metric with different values were not made by the same judge, and a verification does not compare them. Editing
+// another evaluator of the profile leaves it alone. A metric no evaluator names (a custom question's own key) takes
+// the evaluator whose questions made it.
+func (p Profile) JudgeOf(metric string) string {
+	var ev *Evaluator
+	for i := range p.Evaluators {
+		if p.Evaluators[i].Name == metric {
+			ev = &p.Evaluators[i]
+		}
+	}
+	if ev == nil {
+		for i := range p.Evaluators {
+			if p.Evaluators[i].Name == decision.CustomMetricName {
+				ev = &p.Evaluators[i]
+			}
+		}
+	}
+	if ev == nil {
+		return ""
+	}
+	e := *ev
+	e.Threshold = nil
 	b, _ := json.Marshal(struct {
-		R int         `json:"r"`
-		M int         `json:"m"`
-		E []Evaluator `json:"e"`
-	}{ScoringRevision, p.MaxInvocations, p.Evaluators})
+		R int       `json:"r"`
+		M int       `json:"m"`
+		E Evaluator `json:"e"`
+	}{ScoringRevision, p.MaxInvocations, e})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:6])
+}
+
+// Judges identifies every judge of the profile, for telling that one of them changed.
+func (p Profile) Judges() string {
+	var parts []string
+	for _, e := range p.Evaluators {
+		parts = append(parts, e.Name+"="+p.JudgeOf(e.Name))
+	}
+	return strings.Join(parts, ",")
 }
 
 // Budget caps judge spend per UTC day. Zero disables that family.

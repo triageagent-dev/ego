@@ -65,7 +65,7 @@ type CorrectionData struct {
 	By   string `json:"by,omitempty"`
 	// ChangeID is the caller's own id of the change, when it gave one.
 	ChangeID string `json:"change_id,omitempty"`
-	// Judge is Profile.Judge of the scores the "before" was read from; only scores of the same judges count after.
+	// Judge is Profile.JudgeOf of the scores the "before" was read from; only scores of the same judge count after.
 	Judge        string       `json:"judge,omitempty"`
 	Verification Verification `json:"verification"`
 }
@@ -145,7 +145,8 @@ type VerifyInput struct {
 func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verification) {
 	after := MeanOf(in.After)
 	v = Verification{Before: in.Before, After: after, WindowEnd: in.Created.Add(f.VerifyWithin.D()), Golden: in.Golden}
-	var improved bool
+	// improved: the gain is there and clear of the noise. gained: it is there, and more sessions may yet clear it.
+	var improved, gained bool
 	if in.Before.N == 0 {
 		improved = after.N > 0 && after.Mean >= f.MinScore
 	} else {
@@ -154,7 +155,8 @@ func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verificat
 		if after.N > 0 {
 			v.Z = gain / se
 		}
-		improved = gain >= det.MinDrop/2-improvementEpsilon && v.Z >= verifyZ
+		gained = after.N > 0 && gain >= det.MinDrop/2-improvementEpsilon
+		improved = gained && v.Z >= verifyZ
 	}
 	switch {
 	case in.Golden != nil && in.Golden.Verdict == GoldenRegressed:
@@ -173,6 +175,10 @@ func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verificat
 			v.Reason = "the alert resolved"
 		}
 		return CorrectionVerified, v
+	case after.N >= det.MinSamples && gained && in.Now.Before(v.WindowEnd):
+		// A gain that the sessions so far do not yet tell from noise gets the rest of the window to show itself.
+		v.Reason = "the mean is higher, not yet clearly: waiting for more sessions"
+		return CorrectionPending, v
 	case after.N >= det.MinSamples:
 		v.Reason = "the mean did not improve enough"
 		return CorrectionFailed, v

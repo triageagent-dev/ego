@@ -174,6 +174,8 @@ type Drift struct {
 	// N is how many anchors were re-scored in the pass.
 	N  int       `json:"n"`
 	At time.Time `json:"at"`
+	// Judges names the judges the pass measured (the engine's key of every profile's judges).
+	Judges string `json:"judges,omitempty"`
 }
 
 // AgreementRow is one metric's line in the daily digest.

@@ -1,6 +1,7 @@
 package online
 
 import (
+	"encoding/base64"
 	"sort"
 	"strings"
 	"time"
@@ -41,8 +42,8 @@ type GoldenData struct {
 	// Truth is, per metric, the score a person stands behind: the one they gave, or the judge's they agreed with.
 	Truth map[string]float64 `json:"truth,omitempty"`
 	Notes map[string]string  `json:"notes,omitempty"`
-	// Scores is every online score of the session when it became a case: the record its replays are first compared
-	// with.
+	// Scores is every online score the judges gave the session when it became a case: the record its replays are
+	// first compared with. It stays the judges' own, since a replay is scored by them too.
 	Scores map[string]float64 `json:"scores,omitempty"`
 	// Version and Model are what produced the session; Profile the profile that scored it.
 	Version string `json:"version,omitempty"`
@@ -68,13 +69,20 @@ type GoldenCase struct {
 	GoldenData
 }
 
-// IsGood reports whether truth makes a reference: at least one score, none below minScore.
-func IsGood(truth map[string]float64, minScore float64) bool {
+// IsGood reports whether a case is a reference: at least one score a person stands behind, and no score below
+// minScore, counting for each metric the person's score when there is one and the judge's otherwise. A session a
+// person agreed with on one metric while another of its scores fails is not an answer to match.
+func IsGood(truth, scores map[string]float64, minScore float64) bool {
 	if len(truth) == 0 {
 		return false
 	}
 	for _, s := range truth {
 		if s < minScore {
+			return false
+		}
+	}
+	for m, s := range scores {
+		if _, labelled := truth[m]; !labelled && s < minScore {
 			return false
 		}
 	}
@@ -101,7 +109,7 @@ func (c *GoldenCase) ApplyLabel(l Label, minScore float64) {
 			delete(c.Notes, l.Metric)
 		}
 	}
-	c.Good = IsGood(c.Truth, minScore)
+	c.Good = IsGood(c.Truth, c.Scores, minScore)
 }
 
 // GoldenTurn is one turn of a case as the agent replays it: what it was asked, and the documents it was given.
@@ -297,23 +305,30 @@ func CompareGolden(scores []GoldenScore, recorded map[string]map[string]float64,
 	return cmp
 }
 
-// DriftGated reports whether a judge has moved too far from its anchors to drive findings.
-func (d Drift) Gated(maxDrift float64) bool {
-	return maxDrift > 0 && maxDrift < 1 && d.N >= DriftMinAnchors && d.MeanAbsDiff > maxDrift
+// Gated reports whether a judge has moved too far from its anchors to drive findings: enough anchors, a drift over
+// maxDrift, measured on the judges in force now (judges) and no longer ago than maxAge. A drift that no pass
+// refreshes ages out, so a metric is never gated on a measurement nothing can correct.
+func (d Drift) Gated(maxDrift float64, judges string, now time.Time, maxAge time.Duration) bool {
+	return maxDrift > 0 && maxDrift < 1 && d.N >= DriftMinAnchors && d.MeanAbsDiff > maxDrift &&
+		d.Judges == judges && now.Sub(d.At) <= maxAge
 }
 
-// GoldenSetID names the golden set of one (tenant, kind) where an eval set id is expected.
-func GoldenSetID(tenant, kind string) string { return "golden:" + tenant + ":" + kind }
+// GoldenSetID names the golden set of one (tenant, kind) where an eval set id is expected. The pair is encoded: a
+// tenant key holds a slash and a kind can be any span name, and the id travels in a URL path.
+func GoldenSetID(tenant, kind string) string {
+	return "golden:" + base64.RawURLEncoding.EncodeToString([]byte(tenant+"\x00"+kind))
+}
 
-// ParseGoldenSetID reads GoldenSetID back; the kind is what follows the last colon (a tenant key may hold one).
+// ParseGoldenSetID reads GoldenSetID back.
 func ParseGoldenSetID(id string) (tenant, kind string, ok bool) {
 	rest, found := strings.CutPrefix(id, "golden:")
 	if !found {
 		return "", "", false
 	}
-	i := strings.LastIndex(rest, ":")
-	if i <= 0 || i == len(rest)-1 {
+	b, err := base64.RawURLEncoding.DecodeString(rest)
+	if err != nil {
 		return "", "", false
 	}
-	return rest[:i], rest[i+1:], true
+	tenant, kind, ok = strings.Cut(string(b), "\x00")
+	return tenant, kind, ok && kind != ""
 }

@@ -271,8 +271,15 @@ func TestVerify_NoiseTheJudgesAndTheGoldenSet(t *testing.T) {
 	// A low window of noisy scores read again comes out higher by chance: a gain inside the noise is not a recovery.
 	noisy := VWindow{Mean: 0.4, N: 8, Var: 0.16}
 	state, v := Verify(VerifyInput{Before: noisy, After: spread(0, 1, 0, 1, 1, 0.5, 0, 1), Created: created, Now: created.Add(time.Hour)}, det, f)
-	if state != CorrectionFailed || v.Z >= verifyZ {
-		t.Errorf("gain inside the noise = %s z=%.2f, want failed", state, v.Z)
+	if state != CorrectionPending || v.Z >= verifyZ || !strings.Contains(v.Reason, "not yet clearly") {
+		t.Errorf("gain inside the noise = %s z=%.2f %q, want pending while the window lasts", state, v.Z, v.Reason)
+	}
+	if state, _ = Verify(VerifyInput{Before: noisy, After: spread(0, 1, 0, 1, 1, 0.5, 0, 1), Created: created, Now: created.Add(48 * time.Hour)}, det, f); state != CorrectionFailed {
+		t.Errorf("gain still inside the noise at the window's end = %s, want failed", state)
+	}
+	// No gain at all fails at once, as before.
+	if state, _ = Verify(VerifyInput{Before: noisy, After: spread(0, 1, 0, 0.5, 0, 0.5, 0, 1), Created: created, Now: created.Add(time.Hour)}, det, f); state != CorrectionFailed {
+		t.Errorf("no gain = %s, want failed", state)
 	}
 	// The same gain, clear of the noise, is one.
 	state, v = Verify(VerifyInput{Before: noisy, After: spread(0.9, 1, 0.9, 1, 1, 0.9, 1, 1), Created: created, Now: created.Add(time.Hour)}, det, f)
@@ -360,8 +367,22 @@ func TestCompareGolden(t *testing.T) {
 	if c := CompareGolden(scores, recorded, "v9", 0.1); c != nil {
 		t.Errorf("a version never replayed = %+v", c)
 	}
-	if tn, k, ok := ParseGoldenSetID(GoldenSetID("triage/a:b", "rca")); !ok || tn != "triage/a:b" || k != "rca" {
-		t.Errorf("golden set id round trip = %q %q %v", tn, k, ok)
+	for _, pair := range [][2]string{{"triage/a:b", "rca"}, {"", "POST /chat"}} {
+		id := GoldenSetID(pair[0], pair[1])
+		if tn, k, ok := ParseGoldenSetID(id); !ok || tn != pair[0] || k != pair[1] || strings.ContainsAny(id, "/ ") {
+			t.Errorf("golden set id %q round trip = %q %q %v", id, tn, k, ok)
+		}
+	}
+	if _, _, ok := ParseGoldenSetID("golden:shop:rca"); ok {
+		t.Error("an id that is not an encoded pair parsed")
+	}
+	// The judge of a metric is its own evaluator's: another evaluator, or a threshold, changes nothing.
+	th := 0.9
+	p1 := Profile{Kind: "rca", MaxInvocations: 3, Evaluators: []Evaluator{{Name: "hallucinations_v1", NumSamples: 1}}}
+	p2 := Profile{Kind: "rca", MaxInvocations: 3, Evaluators: []Evaluator{{Name: "hallucinations_v1", NumSamples: 1, Threshold: &th}, {Name: "jev_grounded"}}}
+	p3 := Profile{Kind: "rca", MaxInvocations: 3, Evaluators: []Evaluator{{Name: "hallucinations_v1", NumSamples: 1, JudgeModel: "other"}}}
+	if a, b, c := p1.JudgeOf("hallucinations_v1"), p2.JudgeOf("hallucinations_v1"), p3.JudgeOf("hallucinations_v1"); a == "" || a != b || a == c {
+		t.Errorf("judges = %q %q %q", a, b, c)
 	}
 }
 
@@ -380,6 +401,13 @@ func TestGoldenCaseApplyLabel(t *testing.T) {
 	if _, ok := c.Truth["b"]; ok || !c.Good {
 		t.Errorf("a disagreement with no score removes the metric: %+v", c)
 	}
+	// A score the judges gave and nobody checked counts too: one agreed metric does not make a failing answer a reference.
+	c.Scores = map[string]float64{"a": 0.9, "z": 0.2}
+	c.ApplyLabel(Label{Metric: "a", Verdict: VerdictAgree, JudgeScore: 0.9}, 0.7)
+	if c.Good {
+		t.Errorf("a case with an unchecked failing score is good: %+v", c)
+	}
+	c.Scores = nil
 	c.ApplyLabel(Label{Metric: "a", Verdict: VerdictDisagree, Score: &one}, 0.7)
 	if c.Truth["a"] != 1 || c.Notes["a"] != "" {
 		t.Errorf("a newer label replaces = %+v", c)

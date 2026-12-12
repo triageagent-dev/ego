@@ -32,6 +32,9 @@ const (
 	anchorPrefix = "anchor/"
 	// driftPrefix + metric keys the last pass's drift, as JSON.
 	driftPrefix = "drift/"
+	// tenantDriftPrefix + metric + "/" + tenant keys the last pass's drift over one tenant's anchors: what the gate
+	// reads.
+	tenantDriftPrefix = "tdrift/"
 	// maxLabelBody bounds a POST: a label is a few short fields and a note.
 	maxLabelBody = 16 << 10
 )
@@ -108,13 +111,19 @@ func (e *OnlineEngine) uncalibrated(metric, tenant string, now time.Time) bool {
 	if online.AgreementByMetric(labelValues(ls))[metric].Gated(e.conf().Findings.MinAgreement) {
 		return true
 	}
-	// A judge that has moved away from what people said about its anchors is no better than one they disagree with.
-	d := e.storedDrift(metric)
-	return d != nil && d.Gated(e.conf().Findings.MaxDrift)
+	// A judge that has moved away from what people said about this tenant's anchors is no better than one they
+	// disagree with. The drift is the tenant's own, like the agreement: another tenant's anchors gate nothing here.
+	return e.driftGated(e.storedDrift(tenantDriftPrefix+metric+"/"+tenant), now)
 }
 
-func (e *OnlineEngine) storedDrift(metric string) *online.Drift {
-	v, err := e.store.OnlineState(driftPrefix + metric)
+// driftGated applies the drift gate to a stored drift: over findings.maxDrift, measured on the judges in force and
+// within the last three pass intervals.
+func (e *OnlineEngine) driftGated(d *online.Drift, now time.Time) bool {
+	return d != nil && d.Gated(e.conf().Findings.MaxDrift, e.judgesKey(), now, 3*e.conf().Findings.RecalibrateEvery.D())
+}
+
+func (e *OnlineEngine) storedDrift(key string) *online.Drift {
+	v, err := e.store.OnlineState(key)
 	if err != nil || v == "" {
 		return nil
 	}
@@ -159,14 +168,24 @@ func (e *OnlineEngine) labelsStatus(info RoleInfo) labelsStatusDTO {
 	}
 	for key := range drifts {
 		metric := strings.TrimPrefix(key, driftPrefix)
-		d := e.storedDrift(metric)
+		d := e.storedDrift(key)
 		if d == nil {
 			continue
 		}
 		dto := st.PerMetric[metric]
 		dto.Drift, dto.DriftN, dto.DriftAt = &d.MeanAbsDiff, d.N, &d.At
-		dto.DriftGated = d.Gated(e.conf().Findings.MaxDrift)
 		st.PerMetric[metric] = dto
+	}
+	// The gate is per tenant; the status says whether any tenant is gated by drift on the metric.
+	if byTenant, err := e.store.OnlineStatePrefix(tenantDriftPrefix); err == nil {
+		for key := range byTenant {
+			metric, _, _ := strings.Cut(strings.TrimPrefix(key, tenantDriftPrefix), "/")
+			if e.driftGated(e.storedDrift(key), now) {
+				dto := st.PerMetric[metric]
+				dto.DriftGated = true
+				st.PerMetric[metric] = dto
+			}
+		}
 	}
 	return st
 }
@@ -459,8 +478,10 @@ func (e *OnlineEngine) rescoreSession(ctx context.Context, now time.Time, sessio
 }
 
 // recalibrate re-scores the labelled sessions (anchors) of each metric, oldest re-score first, and records how far
-// the new scores are from what people said. Nothing acts on the drift; it is reported. A pass runs every
-// findings.recalibrateEvery; one cut short by the budget is retried on the next tick.
+// the new scores are from what people said. The drift over all anchors of a metric is reported; the drift over one
+// tenant's anchors gates that tenant's findings on the metric (uncalibrated). A pass runs every
+// findings.recalibrateEvery, and at once when the judges changed; one cut short by the budget is retried on the next
+// tick.
 func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
 	// A pass is due every findings.recalibrateEvery, and at once when the judges changed: a new rubric or judge model
 	// is measured against the anchors before its scores drive anything.
@@ -538,6 +559,8 @@ func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
 
 	for _, m := range metrics {
 		var fresh, ref []float64
+		type pair struct{ fresh, ref []float64 }
+		byTenant := map[string]*pair{}
 		for _, l := range picks[m] {
 			if !attempted[l.SessionID] {
 				continue
@@ -547,12 +570,25 @@ func (e *OnlineEngine) recalibrate(ctx context.Context, now time.Time) {
 			}
 			if s, ok := newScores[l.SessionID][m]; ok {
 				fresh, ref = append(fresh, s), append(ref, l.Reference())
+				t := byTenant[l.Tenant]
+				if t == nil {
+					t = &pair{}
+					byTenant[l.Tenant] = t
+				}
+				t.fresh, t.ref = append(t.fresh, s), append(t.ref, l.Reference())
 			}
 		}
 		if len(fresh) == 0 {
 			continue
 		}
-		d := online.Drift{MeanAbsDiff: online.MeanAbsDiff(fresh, ref), N: len(fresh), At: now.UTC()}
+		for tenant, t := range byTenant {
+			td := online.Drift{MeanAbsDiff: online.MeanAbsDiff(t.fresh, t.ref), N: len(t.fresh), At: now.UTC(), Judges: judges}
+			tb, _ := json.Marshal(td)
+			if err := e.store.SetOnlineState(tenantDriftPrefix+m+"/"+tenant, string(tb)); err != nil {
+				logx.Warnf("online: saving drift: %v", err)
+			}
+		}
+		d := online.Drift{MeanAbsDiff: online.MeanAbsDiff(fresh, ref), N: len(fresh), At: now.UTC(), Judges: judges}
 		b, _ := json.Marshal(d)
 		if err := e.store.SetOnlineState(driftPrefix+m, string(b)); err != nil {
 			logx.Warnf("online: saving drift: %v", err)

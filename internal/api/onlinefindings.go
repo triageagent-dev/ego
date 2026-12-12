@@ -712,8 +712,9 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 	if err != nil {
 		return nil, err
 	}
-	// The judges the series is scored by now: only their scores are the "before", and only theirs count after.
-	if len(base) > 0 {
+	// The judge the metric is scored by now: only its scores are the "before", and only its scores count after. A
+	// correction with no finding pools every metric of the kind, each with a judge of its own, so none is named.
+	if len(base) > 0 && c.Metric != "" {
 		c.Judge = base[len(base)-1].Judge
 	}
 	base, _ = online.SameJudge(base, c.Judge)
@@ -726,7 +727,9 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 			}
 		}
 		c.Verification.Before = online.MeanOf(window)
-		if len(window) == 0 {
+		// The stored mean stands in only where no judge is known. With one, a window none of whose scores are its
+		// own was written by other judges, and the baseline below (its own scores, or none) is the honest before.
+		if len(window) == 0 && c.Judge == "" {
 			c.Verification.Before = online.VWindow{Mean: finding.Window.Mean, N: finding.Window.N}
 		}
 	}

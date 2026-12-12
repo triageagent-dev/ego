@@ -17,7 +17,7 @@ type Sample struct {
 	// Human is true when a person confirmed or gave the score; Note is what they wrote.
 	Human bool
 	Note  string
-	// Judge is Profile.Judge of the profile that scored the session ("" for a row written before it was kept).
+	// Judge is Profile.JudgeOf of the metric when it was scored ("" for a row written before it was kept).
 	Judge string
 }
 

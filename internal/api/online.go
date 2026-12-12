@@ -71,7 +71,9 @@ type OnlineEngine struct {
 	jevBuilt       bool
 	// The findings pass (onlinefindings.go). fmu serialises read-modify-write of finding and correction rows between
 	// the detector goroutine and the correction endpoint; it is never held across a model call or a notification.
-	fmu              sync.Mutex
+	fmu sync.Mutex
+	// gmu serialises read-modify-write of a golden case: two labels on one session must both land in its case.
+	gmu              sync.Mutex
 	fjudge           judge.Model
 	findingsTokens   atomic.Int64 // the findings judge's usage hook adds here
 	fWritten         atomic.Int64
@@ -372,7 +374,7 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	runID := e.recordRun("online", "", f, p, result, now, scoringMs)
 	scores := make([]onlineScoreRow, 0, len(result.MetricResults))
 	for _, m := range result.MetricResults {
-		scores = append(scores, onlineScoreRow{Metric: m.MetricName, Score: m.Score, Status: runStatusFromMetric(m)})
+		scores = append(scores, onlineScoreRow{Metric: m.MetricName, Score: m.Score, Status: runStatusFromMetric(m), Judge: p.JudgeOf(m.MetricName)})
 	}
 	if err := e.store.InsertOnlineEval(onlineEvalRow{
 		SessionID:   sessionID,
@@ -388,7 +390,6 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 		JevCalls:    actual.JevCalls,
 		RunID:       runID,
 		Invocations: covered,
-		Judge:       p.Judge(),
 	}, f.Version, f.Model, scores); err != nil {
 		logx.Errorf("online: storing scores for %s: %v", sessionID, err)
 	}

@@ -64,7 +64,7 @@ func (s *SQLiteStore) UpsertGoldenCase(c *online.GoldenCase) error {
 	return s.announce(topicQuality, err)
 }
 
-func scanGoldenCase(row interface{ Scan(...any) error }, whole bool) (*online.GoldenCase, error) {
+func scanGoldenCase(row interface{ Scan(...any) error }) (*online.GoldenCase, error) {
 	var c online.GoldenCase
 	var good int
 	var created, updated int64
@@ -75,19 +75,77 @@ func scanGoldenCase(row interface{ Scan(...any) error }, whole bool) (*online.Go
 	if err := json.Unmarshal([]byte(data), &c.GoldenData); err != nil {
 		return nil, fmt.Errorf("golden case %s: %w", c.ID, err)
 	}
-	if !whole {
-		c.Conversation = nil
-	}
 	c.Good = good != 0
 	c.CreatedAt, c.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
 	return &c, nil
 }
 
-const goldenCaseColumns = `case_id, tenant, kind, session_id, good, created_ms, updated_ms, data`
+const (
+	goldenCaseColumns  = `case_id, tenant, kind, session_id, good, created_ms, updated_ms, data`
+	goldenLightColumns = `case_id, tenant, kind, session_id, good, created_ms, updated_ms, json_remove(data, '$.conversation')`
+)
+
+// goldenKey is a case's id and tenant, for choosing the cases a role may read before any is loaded.
+type goldenKey struct{ ID, Tenant string }
+
+// GoldenCaseKeys lists every case's id and tenant, last updated first; an empty kind takes every kind, and tenant
+// narrows to one when named is true (the empty tenant is a tenant: sessions sent with no tenant label).
+func (s *SQLiteStore) GoldenCaseKeys(tenant string, named bool, kind string) ([]goldenKey, error) {
+	q, args := `SELECT case_id, tenant FROM golden_cases WHERE 1=1`, []any{}
+	if named {
+		q += ` AND tenant = ?`
+		args = append(args, tenant)
+	}
+	if kind != "" {
+		q += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	rows, err := s.db.Query(q+` ORDER BY updated_ms DESC, case_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []goldenKey
+	for rows.Next() {
+		var k goldenKey
+		if err := rows.Scan(&k.ID, &k.Tenant); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// GoldenCaseLight returns one case by id without its conversation.
+func (s *SQLiteStore) GoldenCaseLight(id string) (*online.GoldenCase, bool, error) {
+	c, err := scanGoldenCase(s.db.QueryRow(`SELECT `+goldenLightColumns+` FROM golden_cases WHERE case_id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return c, err == nil, err
+}
+
+// GoldenSeriesCases lists every case of one (tenant, kind) without its conversation, for a comparison.
+func (s *SQLiteStore) GoldenSeriesCases(tenant, kind string) ([]*online.GoldenCase, error) {
+	rows, err := s.db.Query(`SELECT `+goldenLightColumns+` FROM golden_cases WHERE tenant = ? AND kind = ? ORDER BY updated_ms DESC, case_id`, tenant, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*online.GoldenCase
+	for rows.Next() {
+		c, err := scanGoldenCase(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
 
 // GoldenCase returns one case by id, with its conversation.
 func (s *SQLiteStore) GoldenCase(id string) (*online.GoldenCase, bool, error) {
-	c, err := scanGoldenCase(s.db.QueryRow(`SELECT `+goldenCaseColumns+` FROM golden_cases WHERE case_id = ?`, id), true)
+	c, err := scanGoldenCase(s.db.QueryRow(`SELECT `+goldenCaseColumns+` FROM golden_cases WHERE case_id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -96,7 +154,7 @@ func (s *SQLiteStore) GoldenCase(id string) (*online.GoldenCase, bool, error) {
 
 // GoldenCaseOfSession returns the case made of a session, with its conversation.
 func (s *SQLiteStore) GoldenCaseOfSession(sessionID string) (*online.GoldenCase, bool, error) {
-	c, err := scanGoldenCase(s.db.QueryRow(`SELECT `+goldenCaseColumns+` FROM golden_cases WHERE session_id = ?`, sessionID), true)
+	c, err := scanGoldenCase(s.db.QueryRow(`SELECT `+goldenCaseColumns+` FROM golden_cases WHERE session_id = ?`, sessionID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -106,7 +164,12 @@ func (s *SQLiteStore) GoldenCaseOfSession(sessionID string) (*online.GoldenCase,
 // GoldenCases lists cases, last updated first; an empty tenant or kind takes every one. whole keeps the
 // conversations.
 func (s *SQLiteStore) GoldenCases(tenant, kind string, limit int, whole bool) ([]*online.GoldenCase, error) {
-	q, args := `SELECT `+goldenCaseColumns+` FROM golden_cases WHERE 1=1`, []any{}
+	// A listing leaves the conversations in the database: they are most of a case's size.
+	cols := goldenCaseColumns
+	if !whole {
+		cols = goldenLightColumns
+	}
+	q, args := `SELECT `+cols+` FROM golden_cases WHERE 1=1`, []any{}
 	if tenant != "" {
 		q += ` AND tenant = ?`
 		args = append(args, tenant)
@@ -122,7 +185,7 @@ func (s *SQLiteStore) GoldenCases(tenant, kind string, limit int, whole bool) ([
 	defer rows.Close()
 	out := []*online.GoldenCase{}
 	for rows.Next() {
-		c, err := scanGoldenCase(rows, whole)
+		c, err := scanGoldenCase(rows)
 		if err != nil {
 			return nil, err
 		}

@@ -195,10 +195,11 @@ func TestGoldenReplayIsScoredAgainstTheCaseAndKeptOutOfTheLiveSeries(t *testing.
 
 	// The golden set is an eval set the interactive evaluation can name.
 	sets, _ := archive.goldenEvalSets()
-	if len(sets) != 1 || sets[0].EvalSetID != "golden:shop:rca" || sets[0].NumCases != 3 {
+	setID := online.GoldenSetID("shop", "rca")
+	if len(sets) != 1 || sets[0].EvalSetID != setID || sets[0].NumCases != 3 {
 		t.Fatalf("golden eval sets = %+v", sets)
 	}
-	set, ok, err := archive.GetEvalSet("golden:shop:rca")
+	set, ok, err := archive.GetEvalSet(setID)
 	if err != nil || !ok || len(set.EvalCases) != 3 {
 		t.Fatalf("golden eval set = %+v %v %v", set, ok, err)
 	}
@@ -243,7 +244,7 @@ func TestVerification_OtherJudgesAreNotARecovery(t *testing.T) {
 	f := newFindingsFixture(t, findingsConfig)
 	seedJudged := func(score float64, at time.Time, judge string) {
 		id := f.seed("acme", score, at, "v1", fmt.Sprintf("q %d", f.n), "get_pods")
-		if _, err := f.archive.db.Exec(`UPDATE online_evals SET judge = ? WHERE session_id = ?`, judge, id); err != nil {
+		if _, err := f.archive.db.Exec(`UPDATE online_scores SET judge = ? WHERE session_id = ?`, judge, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -312,7 +313,7 @@ func TestAGoldenCaseIsAnAnchorAfterItsTraceIsGoneAndDriftGatesTheMetric(t *testi
 		}
 	}
 	e.recalibrate(context.Background(), now)
-	d := e.storedDrift(rubricMetric)
+	d := e.storedDrift(driftPrefix + rubricMetric)
 	if fake.calls != 6 || d == nil || d.N != 6 || d.MeanAbsDiff != 0 {
 		t.Fatalf("first pass: calls=%d drift=%+v", fake.calls, d)
 	}
@@ -327,7 +328,7 @@ func TestAGoldenCaseIsAnAnchorAfterItsTraceIsGoneAndDriftGatesTheMetric(t *testi
 	fake.reply = judgeSaysNo
 	now = now.Add(time.Minute)
 	e.recalibrate(context.Background(), now)
-	d = e.storedDrift(rubricMetric)
+	d = e.storedDrift(driftPrefix + rubricMetric)
 	if fake.calls != 12 || d == nil || d.MeanAbsDiff != 1 {
 		t.Fatalf("after the judges changed: calls=%d drift=%+v", fake.calls, d)
 	}
@@ -336,6 +337,21 @@ func TestAGoldenCaseIsAnAnchorAfterItsTraceIsGoneAndDriftGatesTheMetric(t *testi
 	}
 	if st := e.labelsStatus(adminInfo).PerMetric[rubricMetric]; !st.DriftGated {
 		t.Errorf("status = %+v, want driftGated", st)
+	}
+	// The gate is the tenant's own: another tenant's findings on the metric go on.
+	if e.uncalibrated(rubricMetric, "other", now) {
+		t.Error("one tenant's anchors gate another tenant")
+	}
+	// A drift no pass refreshes ages out, and one measured on other judges gates nothing.
+	if e.uncalibrated(rubricMetric, "shop", now.Add(4*24*time.Hour)) {
+		t.Error("a drift three passes old still gates")
+	}
+	cfg2 := *e.conf()
+	cfg2.Profiles = append([]online.Profile(nil), cfg2.Profiles...)
+	cfg2.Profiles[0].Evaluators = []online.Evaluator{{Name: rubricMetric, Rubrics: []string{"Another rubric"}, NumSamples: 1}}
+	e.cfgp.Store(&cfg2)
+	if e.uncalibrated(rubricMetric, "shop", now) {
+		t.Error("a drift measured on judges no longer in force still gates")
 	}
 }
 
@@ -381,8 +397,13 @@ func TestOnlineGoldenHandlers(t *testing.T) {
 	if res, _ := env["data"].(map[string]any); code != 200 || res["cases"] != 1.0 || res["good"] != 1.0 || res["tenant"] != "acme" || res["comparison"] != nil {
 		t.Errorf("results = %d %v", code, env)
 	}
-	if code, _ := do(adminInfo, http.MethodGet, "/api/online/golden/results?kind=rca", ""); code != 400 {
-		t.Errorf("results with no tenant = %d, want 400", code)
+	// A role with no tenant limit that names none means the tenant of sessions sent with no label; a role limited
+	// to several must name one.
+	if code, env := do(adminInfo, http.MethodGet, "/api/online/golden/results?kind=rca", ""); code != 200 || env["data"].(map[string]any)["cases"] != 0.0 {
+		t.Errorf("results of the empty tenant = %d %v", code, env)
+	}
+	if code, _ := do(member("acme", "globex"), http.MethodGet, "/api/online/golden/results?kind=rca", ""); code != 400 {
+		t.Errorf("results with several tenants and none named = %d, want 400", code)
 	}
 	if code, _ := do(member("acme"), http.MethodGet, "/api/online/golden/results", ""); code != 400 {
 		t.Errorf("results with no kind = %d, want 400", code)
@@ -450,5 +471,90 @@ func TestRegisterCorrection_ChangeIDAppliedAtAndAGatedJudge(t *testing.T) {
 	f.e.findingsMaintain(context.Background(), f.now)
 	if got := f.correction(t, fc.ID); got.State != online.CorrectionInconclusive {
 		t.Errorf("gated to the window's end = %s %q, want inconclusive", got.State, got.Verification.Reason)
+	}
+}
+
+func TestGoldenCases_ARoleGetsItsOwnHoweverManyOthersKeep(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	at := f.now
+	put := func(tenant string, n int, age time.Duration) {
+		for i := 0; i < n; i++ {
+			c := &online.GoldenCase{ID: fmt.Sprintf("case-%s-%d", tenant, i), Tenant: tenant, Kind: "rca", SessionID: fmt.Sprintf("s-%s-%d", tenant, i), Good: true,
+				CreatedAt: at.Add(-age), UpdatedAt: at.Add(-age)}
+			c.Conversation = []adk.Invocation{{UserContent: adk.TextOnly("user", "q")}}
+			if err := f.archive.UpsertGoldenCase(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	put("old/a", 5, 48*time.Hour)
+	put("new/b", maxGoldenListed+20, time.Hour)
+	got, err := f.e.GoldenReplays(RoleInfo{Role: RoleMember, Tenants: []string{"old/*"}}, "", "", 0, false)
+	if err != nil || len(got) != 5 || len(got[0].Turns) != 1 {
+		t.Fatalf("the older sender's cases = %d %v, want its 5", len(got), err)
+	}
+	if list, _ := f.e.GoldenCases(adminInfo, "", "", 3); len(list) != 3 || list[0].Conversation != nil {
+		t.Errorf("limited list = %+v", list)
+	}
+}
+
+func TestACaseIsBuiltAgainWhenItsSessionGrew(t *testing.T) {
+	e, sessions, archive, _ := newTestEngine(t, anchorConfig)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	ctx := context.Background()
+	sessions.Ingest(onlineTurnBody("chat-1", "0000000000010001", now.UnixMilli(), "rca", "why is it down", "a pod restarted", false))
+	e.process(ctx, "chat-1")
+	if _, err := e.LabelSession(adminInfo, "", mcptools.LabelInput{SessionID: "chat-1", Metric: rubricMetric, Verdict: online.VerdictAgree}); err != nil {
+		t.Fatal(err)
+	}
+	first, ok, _ := archive.GoldenCaseOfSession("chat-1")
+	if !ok || len(first.Conversation) != 1 {
+		t.Fatalf("case = %+v", first)
+	}
+	// The chat goes on and is scored again; the next label is about two turns.
+	now = now.Add(7 * time.Hour)
+	sessions.Ingest(onlineTurnBody("chat-1", "0000000000020001", now.UnixMilli(), "rca", "and why did it restart", "it ran out of memory", false))
+	e.process(ctx, "chat-1")
+	if _, err := e.LabelSession(adminInfo, "", mcptools.LabelInput{SessionID: "chat-1", Metric: rubricMetric, Verdict: online.VerdictDisagree, Score: ptr(0.2)}); err != nil {
+		t.Fatal(err)
+	}
+	second, _, _ := archive.GoldenCaseOfSession("chat-1")
+	if second.ID != first.ID || len(second.Conversation) != 2 || second.Good || second.Truth[rubricMetric] != 0.2 {
+		t.Errorf("after the session grew = id %s turns %d good %v truth %v", second.ID, len(second.Conversation), second.Good, second.Truth)
+	}
+}
+
+func TestRegisterCorrection_AfterAJudgeChangeTheBeforeIsTheNewJudgesOwn(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	seedJudged := func(score float64, at time.Time, judge string) {
+		id := f.seed("acme", score, at, "v1", fmt.Sprintf("q %d", f.n), "get_pods")
+		if _, err := f.archive.db.Exec(`UPDATE online_scores SET judge = ? WHERE session_id = ?`, judge, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 9; i++ {
+		seedJudged(0.3, f.now.Add(-3*time.Hour+time.Duration(i)*time.Minute), "judges-a")
+	}
+	f.e.findingsMaintain(context.Background(), f.now)
+	fs := f.findings(t, "open")
+	if len(fs) != 1 {
+		t.Fatalf("findings = %d", len(fs))
+	}
+	// The rubric is loosened: the same agent now scores 0.75.
+	for i := 0; i < 6; i++ {
+		seedJudged(0.75, f.now.Add(-time.Hour+time.Duration(i)*time.Minute), "judges-b")
+	}
+	c, err := f.e.RegisterCorrection(member("acme"), mcptools.CorrectionInput{FindingID: fs[0].ID, Kind: "rca", What: "a change"})
+	if err != nil || c.Judge != "judges-b" || c.Verification.Before.N != 6 || c.Verification.Before.Mean != 0.75 {
+		t.Fatalf("before = %+v judge %q %v, want the new judges' own 0.75 over 6", c.Verification.Before, c.Judge, err)
+	}
+	for i := 0; i < 8; i++ {
+		seedJudged(0.75, f.now.Add(time.Duration(i+1)*time.Minute), "judges-b")
+	}
+	f.now = f.now.Add(time.Hour)
+	f.e.findingsMaintain(context.Background(), f.now)
+	if got := f.correction(t, c.ID); got.State != online.CorrectionFailed {
+		t.Errorf("an unchanged agent under a looser rubric = %s %q, want failed", got.State, got.Verification.Reason)
 	}
 }
