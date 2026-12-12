@@ -19,6 +19,12 @@ type CorrectionInput struct {
 	What      string `json:"what"`
 	Version   string `json:"version,omitempty"`
 	By        string `json:"by,omitempty"`
+	// ChangeID is the caller's own id of the change. Registering the same id again for the tenant and kind answers
+	// the correction already recorded, so a caller that retries records one.
+	ChangeID string `json:"changeId,omitempty"`
+	// AppliedAt is when the change took effect (RFC 3339), when that is before now: the "before" ends and the "after"
+	// starts there. It may reach back as far as the detector's baseline.
+	AppliedAt string `json:"appliedAt,omitempty"`
 }
 
 // LabelInput is the argument of label_session (and the body of POST /api/online/labels). Score is the score the

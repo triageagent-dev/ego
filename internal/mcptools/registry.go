@@ -384,6 +384,10 @@ func Tools(b Backend, o Options) []server.ServerTool {
 				mcp.Description("Who made the change: an agent name or a person.")),
 			mcp.WithString("tenant",
 				mcp.Description("The tenant. Implied by the finding, or by a token limited to one tenant.")),
+			mcp.WithString("change_id",
+				mcp.Description("Your own id of the change. Registering the same id again answers the correction already recorded.")),
+			mcp.WithString("applied_at",
+				mcp.Description("When the change took effect (RFC 3339), if that was before now; scores from then on are the after.")),
 		), Handler: registerCorrectionHandler(b)},
 
 		server.ServerTool{Tool: mcp.NewTool("label_session",
@@ -972,6 +976,8 @@ func registerCorrectionHandler(b Backend) server.ToolHandlerFunc {
 			What:      what,
 			Version:   req.GetString("version", ""),
 			By:        req.GetString("by", ""),
+			ChangeID:  req.GetString("change_id", ""),
+			AppliedAt: req.GetString("applied_at", ""),
 		})
 		if err != nil {
 			return toolError(err)

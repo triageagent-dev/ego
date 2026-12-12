@@ -63,6 +63,8 @@ type Verification struct {
 type CorrectionData struct {
 	What string `json:"what"`
 	By   string `json:"by,omitempty"`
+	// ChangeID is the caller's own id of the change, when it gave one.
+	ChangeID string `json:"change_id,omitempty"`
 	// Judge is Profile.Judge of the scores the "before" was read from; only scores of the same judges count after.
 	Judge        string       `json:"judge,omitempty"`
 	Verification Verification `json:"verification"`
@@ -125,6 +127,9 @@ type VerifyInput struct {
 	AlertResolved bool
 	// JudgeChanged is true when sessions were scored after the correction by other judges than the "before" ones.
 	JudgeChanged bool
+	// Gated is true while the metric's judge is gated (people disagree with it, or it drifted from its anchors): its
+	// scores decide nothing then.
+	Gated bool
 	// Golden is the golden set replayed at the correction's version, nil when it was not replayed.
 	Golden       *GoldenComparison
 	Created, Now time.Time
@@ -156,6 +161,12 @@ func Verify(in VerifyInput, det Detector, f Findings) (state string, v Verificat
 		// The same inputs answered worse at the new version: whatever the live mean did, the change is not a fix.
 		v.Reason = "the golden set regressed"
 		return CorrectionFailed, v
+	case in.Gated && in.Now.Before(v.WindowEnd):
+		v.Reason = "the metric's judge is gated, so its scores are not counted"
+		return CorrectionPending, v
+	case in.Gated:
+		v.Reason = "the metric's judge stayed gated for the whole window"
+		return CorrectionInconclusive, v
 	case after.N >= det.MinSamples && (improved || in.AlertResolved):
 		v.Reason = "the mean improved"
 		if !improved {

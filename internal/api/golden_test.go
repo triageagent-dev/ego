@@ -402,3 +402,53 @@ func TestOnlineGoldenHandlers(t *testing.T) {
 		t.Errorf("unconfigured = %d, want 503", rec.Code)
 	}
 }
+
+func TestRegisterCorrection_ChangeIDAppliedAtAndAGatedJudge(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	ids := f.seedBad("acme", 9)
+	applied := f.now.Add(-30 * time.Minute) // after the first four of the nine, which end an hour ago
+	in := mcptools.CorrectionInput{Tenant: "acme", Kind: "rca", What: "a knob", ChangeID: "rsi-42", AppliedAt: applied.Format(time.RFC3339)}
+	c, err := f.e.RegisterCorrection(member("acme"), in)
+	if err != nil || c.ChangeID != "rsi-42" || !c.CreatedAt.Equal(applied) || !c.Verification.WindowEnd.Equal(applied.Add(48*time.Hour)) {
+		t.Fatalf("correction = %+v %v", c, err)
+	}
+	// The same change again is the same correction, not a second one.
+	again, err := f.e.RegisterCorrection(member("acme"), in)
+	if err != nil || again.ID != c.ID {
+		t.Fatalf("registered twice = %+v %v", again, err)
+	}
+	if all, _ := f.e.Corrections(adminInfo, "", ""); len(all) != 1 {
+		t.Errorf("corrections = %d, want 1", len(all))
+	}
+	in.ChangeID, in.AppliedAt = "rsi-43", f.now.Add(time.Hour).Format(time.RFC3339)
+	if _, err := f.e.RegisterCorrection(member("acme"), in); statusOf(err) != 400 {
+		t.Errorf("an applied time in the future = %v, want 400", err)
+	}
+	in.AppliedAt = f.now.Add(-100 * 24 * time.Hour).Format(time.RFC3339)
+	if _, err := f.e.RegisterCorrection(member("acme"), in); statusOf(err) != 400 {
+		t.Errorf("an applied time before the baseline = %v, want 400", err)
+	}
+
+	// A correction of a finding whose metric people disagree with is not decided while the judge is gated.
+	f.e.findingsMaintain(context.Background(), f.now)
+	fs := f.findings(t, "open")
+	if len(fs) != 1 {
+		t.Fatalf("findings = %d", len(fs))
+	}
+	fc, err := f.e.RegisterCorrection(member("acme"), mcptools.CorrectionInput{FindingID: fs[0].ID, Kind: "rca", What: "another"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.seedAfter(8, 0.95, "v1", time.Minute)
+	labelAll(t, f, append(ids, f.seedBad("acme", 3)...), 1, time.Second) // 1 agreement in 12: gated
+	f.now = f.now.Add(time.Hour)
+	f.e.findingsMaintain(context.Background(), f.now)
+	if got := f.correction(t, fc.ID); got.State != online.CorrectionPending || !strings.Contains(got.Verification.Reason, "gated") {
+		t.Fatalf("with a gated judge = %s %q, want pending", got.State, got.Verification.Reason)
+	}
+	f.now = f.now.Add(49 * time.Hour)
+	f.e.findingsMaintain(context.Background(), f.now)
+	if got := f.correction(t, fc.ID); got.State != online.CorrectionInconclusive {
+		t.Errorf("gated to the window's end = %s %q, want inconclusive", got.State, got.Verification.Reason)
+	}
+}

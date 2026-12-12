@@ -57,7 +57,7 @@ Tools (all transports; tenant-scoped unless noted):
 | `explain_session` | `session_id`: the same evidence for one session, so an agent can look at a session it chooses. |
 | `list_threads` | `limit?`, `agent?`, `tenant?`, `since?`, `query?`: the declared threads (`ego.thread`; plain sessions are not threads), the one seen last first, with first and last seen, segment count, tokens and the newest score. A session of an always-on agent is a segment (`<thread>`, `<thread>~2`, …); `list_sessions` with `thread` lists them. |
 | `get_findings` | `kind?`, `state?` (open, corrected, resolved, stale; default open), `since?`: findings newest first. With `findings.requireApproval` (the default) `suggested_correction` is empty and `suggestion_withheld` is true until an admin approves that text in the Quality view; no MCP caller reads it before then. |
-| `register_correction` | `finding_id?`, `kind`, `what` (free text, ≤ 2000 chars), `version?` (the `service.version` the change ships as), `by?`: records a correction, marks the finding `corrected`, returns the correction with its verification window. |
+| `register_correction` | `finding_id?`, `kind`, `what` (free text, ≤ 2000 chars), `version?` (the `service.version` the change ships as), `by?`, `change_id?`, `applied_at?`: records a correction, marks the finding `corrected`, returns the correction with its verification window. |
 | `list_corrections` | `kind?`, `state?` (pending, verified, failed, inconclusive): corrections with their verification. |
 | `get_golden_cases` | `kind?`, `tenant?`, `limit?`, `with_context?`: the golden cases as inputs to replay (`docs/golden.md`). |
 | `get_golden_results` | `kind`, `tenant?`, `version?`: the replays per version and one version against what came before. |
@@ -138,6 +138,13 @@ A finding is written by the **findings pass** (`internal/online/findings.go`, wi
   records the judges of its series at registration; `before` and `after` count only their scores. A window that ends
   with too few of them while sessions were scored by other judges is **`inconclusive`**, not failed: it says nothing
   about the change, the finding reopens, and the attempt in its history reads `inconclusive`.
+- **A gated judge.** While the correction's metric is gated (people disagree with its judge, or it drifted from its
+  anchors: section 4) no verdict is given: the correction stays `pending` with the reason, and is `inconclusive` if
+  the gate lasts to the window's end.
+- **A change with its own id and time.** `register_correction` takes `change_id` (the caller's id of the change:
+  registering it again for the tenant and kind answers the correction already recorded) and `applied_at` (RFC 3339,
+  in the past and no further back than `detector.baseline`): the `before` ends and the `after` starts there, for a
+  program that applies a change first and reports it after.
 - **The golden set.** A correction with a `version` whose golden replay regressed (`docs/golden.md`) is `failed`
   with the reason `the golden set regressed`, whatever the live mean did.
 - **Notify.** `ego.correction.v1` events `verified` and `failed` through every sink; generic

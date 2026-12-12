@@ -635,8 +635,8 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 		return nil, &statusError{400, "what is required: say what was changed"}
 	case len([]rune(in.What)) > online.MaxWhatChars:
 		return nil, &statusError{400, fmt.Sprintf("what is at most %d characters", online.MaxWhatChars)}
-	case len([]rune(in.By)) > online.MaxByChars || len([]rune(in.Version)) > online.MaxVersion:
-		return nil, &statusError{400, "by and version are short labels"}
+	case len([]rune(in.By)) > online.MaxByChars || len([]rune(in.Version)) > online.MaxVersion || len([]rune(in.ChangeID)) > online.MaxVersion:
+		return nil, &statusError{400, "by, version and changeId are short labels"}
 	case len([]rune(in.Kind)) > online.MaxKindChars || len([]rune(in.Tenant)) > online.MaxTenantChars:
 		return nil, &statusError{400, "kind and tenant are short labels"}
 	}
@@ -674,15 +674,41 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 	}
 
 	now := e.now()
+	in.ChangeID = strings.TrimSpace(in.ChangeID)
+	if in.ChangeID != "" {
+		// The same change registered again (a retry, a second pass) is the correction already recorded.
+		prior, err := e.store.OnlineCorrections("", in.Kind, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range prior {
+			if p.Tenant == in.Tenant && p.ChangeID == in.ChangeID {
+				return p, nil
+			}
+		}
+	}
+	// A change that took effect before it was registered is judged from then: at is when it applied, now when the
+	// caller got round to saying so.
+	at := now
+	if v := strings.TrimSpace(in.AppliedAt); v != "" {
+		applied, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return nil, &statusError{400, "appliedAt is an RFC 3339 time"}
+		}
+		if applied.After(now) || now.Sub(applied) > e.conf().Detector.Baseline.D() {
+			return nil, &statusError{400, "appliedAt is in the past, no further back than the detector's baseline"}
+		}
+		at = applied
+	}
 	c := &online.Correction{
 		ID: newRandomID("corr"), Tenant: in.Tenant, Kind: in.Kind, Version: in.Version, State: online.CorrectionPending,
-		CreatedAt:      now.UTC(),
-		CorrectionData: online.CorrectionData{What: in.What, By: in.By},
+		CreatedAt:      at.UTC(),
+		CorrectionData: online.CorrectionData{What: in.What, By: in.By, ChangeID: in.ChangeID},
 	}
 	if finding != nil {
 		c.FindingID, c.Metric = finding.ID, finding.Metric
 	}
-	base, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, "", now.Add(-e.conf().Detector.Baseline.D()).UnixMilli(), now.UnixMilli()+1)
+	base, err := e.store.OnlineSamplesFor(c.Tenant, c.Kind, c.Metric, "", at.Add(-e.conf().Detector.Baseline.D()).UnixMilli(), at.UnixMilli()+1)
 	if err != nil {
 		return nil, err
 	}
@@ -708,7 +734,7 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 		// No finding to read the "before" from: the detector's baseline span before now.
 		c.Verification.Before = online.MeanOf(base)
 	}
-	c.Verification.WindowEnd = now.Add(e.conf().Findings.VerifyWithin.D()).UTC()
+	c.Verification.WindowEnd = at.Add(e.conf().Findings.VerifyWithin.D()).UTC()
 
 	e.fmu.Lock()
 	// Counted under fmu with the insert, so two callers cannot both take the last slot.
@@ -796,6 +822,7 @@ func (e *OnlineEngine) verifyOne(ctx context.Context, now time.Time, c *online.C
 	}
 	state, v := online.Verify(online.VerifyInput{
 		Before: c.Verification.Before, After: after, AlertResolved: alertResolved, JudgeChanged: judgeChanged,
+		Gated:  c.Metric != "" && e.uncalibrated(c.Metric, c.Tenant, now),
 		Golden: golden, Created: c.CreatedAt, Now: now,
 	}, e.conf().Detector, e.conf().Findings)
 
