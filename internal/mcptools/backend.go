@@ -93,6 +93,16 @@ type Backend interface {
 	// LabelSession answers label_session: it stores a verdict on a session's online score. The label's author is
 	// the caller's own identity, which the backend knows; the tool cannot name one.
 	LabelSession(ctx context.Context, in LabelInput) (*online.Label, error)
+	// GoldenCases answers get_golden_cases: the caller's tenants' golden cases as an agent replays them, the inputs
+	// without the recorded answers.
+	GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error)
+	// GoldenResults answers get_golden_results: the replays of one (tenant, kind) per version, and one version
+	// against what came before it.
+	GoldenResults(ctx context.Context, tenant, kind, version string) (*GoldenResults, error)
+	// AddGoldenCase answers add_golden_case; RemoveGoldenCase answers remove_golden_case. Neither is open to a
+	// sender's token.
+	AddGoldenCase(ctx context.Context, in GoldenCaseInput) (*online.GoldenCase, error)
+	RemoveGoldenCase(ctx context.Context, id string) (map[string]bool, error)
 	// RunFindings answers run_findings: one sweep of the findings pass now, whatever the cadence. Admin only.
 	RunFindings(ctx context.Context) (*SweepReport, error)
 }

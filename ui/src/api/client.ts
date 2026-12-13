@@ -320,7 +320,7 @@ export async function listEvalSets(): Promise<EvalSetSummary[]> {
 }
 
 export async function getEvalSet(evalSetId: string): Promise<EvalSet> {
-  const response = await fetch(`${config.api.endpoints.evalSets}/${evalSetId}`);
+  const response = await fetch(`${config.api.endpoints.evalSets}/${encodeURIComponent(evalSetId)}`);
   if (await serverSaysUnavailable(response)) throw new StorageUnavailableError();
   if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to fetch eval set'));
   const raw = await unwrap<any>(response);

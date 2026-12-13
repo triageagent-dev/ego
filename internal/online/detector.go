@@ -17,6 +17,24 @@ type Sample struct {
 	// Human is true when a person confirmed or gave the score; Note is what they wrote.
 	Human bool
 	Note  string
+	// Judge is Profile.JudgeOf of the metric when it was scored ("" for a row written before it was kept).
+	Judge string
+}
+
+// Split cuts one series (oldest first) into the baseline and the current side of the regression test. The current
+// side is the scores of the last cfg.Window; when those are fewer than cfg.MinSamples it is instead the newest
+// cfg.MinSamples scores no older than cfg.MaxWindow, so a series scored a few times a day is still tested. A series
+// that stopped has nothing inside MaxWindow and reads as it always did: no current scores.
+func Split(samples []Sample, now time.Time, cfg Detector) (base, cur []Sample) {
+	split := now.Add(-cfg.Window.D())
+	i := sort.Search(len(samples), func(i int) bool { return !samples[i].At.Before(split) })
+	if len(samples)-i < cfg.MinSamples && cfg.MaxWindow > cfg.Window {
+		floor := now.Add(-cfg.MaxWindow.D())
+		for i > 0 && len(samples)-i < cfg.MinSamples && !samples[i-1].At.Before(floor) {
+			i--
+		}
+	}
+	return samples[:i], samples[i:]
 }
 
 // SeriesKey identifies one (tenant, kind, metric) series.

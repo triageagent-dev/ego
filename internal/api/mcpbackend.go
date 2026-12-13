@@ -491,6 +491,30 @@ func (b *mcpBackend) DismissFindings(ctx context.Context, ids []string, reason s
 	return out, err
 }
 
+func (b *mcpBackend) GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error) {
+	return b.online.GoldenReplays(roleInfoOrOpen(ctx), tenant, kind, limit, withContext)
+}
+
+func (b *mcpBackend) GoldenResults(ctx context.Context, tenant, kind, version string) (*mcptools.GoldenResults, error) {
+	return b.online.GoldenResults(roleInfoOrOpen(ctx), tenant, kind, version)
+}
+
+func (b *mcpBackend) AddGoldenCase(ctx context.Context, in mcptools.GoldenCaseInput) (*online.GoldenCase, error) {
+	out, err := b.online.AddGoldenCase(roleInfoOrOpen(ctx), callerName(ctx), in.SessionID, in.Note)
+	if err == nil {
+		auditLog(ctx, "golden.add", "caseId", out.ID, "session", out.SessionID, "via", "mcp")
+	}
+	return out, err
+}
+
+func (b *mcpBackend) RemoveGoldenCase(ctx context.Context, id string) (map[string]bool, error) {
+	if err := b.online.RemoveGoldenCase(roleInfoOrOpen(ctx), id); err != nil {
+		return nil, err
+	}
+	auditLog(ctx, "golden.remove", "caseId", id, "via", "mcp")
+	return map[string]bool{"removed": true}, nil
+}
+
 func (b *mcpBackend) RunFindings(ctx context.Context) (*mcptools.SweepReport, error) {
 	return b.online.SweepNow(ctx, roleInfoOrOpen(ctx))
 }
