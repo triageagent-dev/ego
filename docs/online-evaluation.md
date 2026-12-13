@@ -153,6 +153,8 @@ Every 10 minutes, for each (tenant, kind, metric):
 
 - **baseline** = scores in `[now − baseline, now − window)`;
   **current** = scores in `[now − window, now]`;
+- a series with fewer than `minSamples` scores in the window is tested on its newest `minSamples` scores instead, no
+  older than `detector.maxWindow` (default half the baseline), with everything before them as its baseline;
 - a regression needs both sides to have at least `minSamples`, a drop of the
   mean of at least `minDrop`, and `drop > 2.5 × SE` (Welch standard error).
   One bad score never alerts;
@@ -199,6 +201,11 @@ flapping.
   `/api/online/status` and the daily digest; a metric whose judge people mostly disagree with writes no findings,
   and labelled sessions are re-scored every `findings.recalibrateEvery` to report judge drift. See
   `docs/rsi.md`, section 4.
+
+- **Golden set.** A labelled session is kept as a case; an agent replays the cases under a new version with the span
+  attribute `ego.golden_case`, and ego scores each replay against its case, outside the live series. `GET
+  /api/online/golden`, `/api/online/golden/results`; tools `get_golden_cases`, `get_golden_results`,
+  `add_golden_case`, `remove_golden_case`. See `docs/golden.md`.
 
 These need `--session-db`. Without it, they return 503 and the loop does not
 start.

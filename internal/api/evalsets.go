@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/triageagent-dev/ego/internal/adk"
+	"github.com/triageagent-dev/ego/internal/online"
 )
 
 // evalSetsHandler implements both GET (list) and POST (save) on
@@ -41,6 +42,11 @@ func listEvalSetsHandler(store *SQLiteStore) http.HandlerFunc {
 			writeEvaluateError(w, http.StatusInternalServerError, "failed to list eval sets: "+err.Error())
 			return
 		}
+		// The golden sets, made of the sessions people checked, are eval sets too. This view is closed to a
+		// tenant-limited role, so every tenant's is listed.
+		if golden, err := store.goldenEvalSets(); err == nil {
+			summaries = append(summaries, golden...)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": summaries, "error": nil})
 	}
 }
@@ -66,6 +72,10 @@ func saveEvalSetHandler(store *SQLiteStore) http.HandlerFunc {
 		var evalSet adk.EvalSet
 		if err := decodeJSON(w, r, &evalSet); err != nil {
 			writeEvaluateError(w, http.StatusBadRequest, "invalid eval set JSON: "+err.Error())
+			return
+		}
+		if _, _, golden := online.ParseGoldenSetID(evalSet.EvalSetID); golden {
+			writeEvaluateError(w, http.StatusBadRequest, "an eval_set_id starting with golden: names a golden set, which is made of labelled sessions and not saved")
 			return
 		}
 		if evalSet.EvalSetID == "" {

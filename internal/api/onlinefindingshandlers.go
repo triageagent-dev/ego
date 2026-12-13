@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/triageagent-dev/ego/internal/mcptools"
 )
@@ -164,5 +165,79 @@ func onlineCorrectionsHandler(e *OnlineEngine) http.HandlerFunc {
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
+	}
+}
+
+// onlineGoldenHandler implements GET /api/online/golden?tenant=&kind=&limit= (the cases, without their
+// conversations; with replay=1 the cases as an agent replays them, and context=1 adds the context documents) and
+// POST (a session becomes a case: a write, so a viewer and a sender's token get 403).
+func onlineGoldenHandler(e *OnlineEngine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			q := r.URL.Query()
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			var out any
+			var err error
+			if q.Get("replay") == "1" {
+				out, err = e.GoldenReplays(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), limit, q.Get("context") == "1")
+			} else {
+				out, err = e.GoldenCases(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), limit)
+			}
+			if err != nil {
+				writeStatusError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"data": out, "error": nil})
+		case http.MethodPost:
+			var in mcptools.GoldenCaseInput
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCorrectionBody)).Decode(&in); err != nil {
+				writeEvaluateError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+				return
+			}
+			out, err := e.AddGoldenCase(roleInfoOrOpen(r.Context()), callerName(r.Context()), in.SessionID, in.Note)
+			if err != nil {
+				writeStatusError(w, err)
+				return
+			}
+			auditLog(r.Context(), "golden.add", "caseId", out.ID, "session", out.SessionID)
+			writeJSON(w, http.StatusCreated, map[string]any{"data": out, "error": nil})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// onlineGoldenCaseHandler implements DELETE /api/online/golden/{id}.
+func onlineGoldenCaseHandler(e *OnlineEngine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id := r.PathValue("id")
+		if err := e.RemoveGoldenCase(roleInfoOrOpen(r.Context()), id); err != nil {
+			writeStatusError(w, err)
+			return
+		}
+		auditLog(r.Context(), "golden.remove", "caseId", id)
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]bool{"removed": true}, "error": nil})
+	}
+}
+
+// onlineGoldenResultsHandler implements GET /api/online/golden/results?kind=&tenant=&version=.
+func onlineGoldenResultsHandler(e *OnlineEngine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		q := r.URL.Query()
+		out, err := e.GoldenResults(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), q.Get("version"))
+		if err != nil {
+			writeStatusError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": out, "error": nil})
 	}
 }

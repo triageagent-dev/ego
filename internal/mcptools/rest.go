@@ -615,6 +615,55 @@ func (b *REST) Findings(ctx context.Context, kind, state string, since time.Time
 	return out, nil
 }
 
+func (b *REST) GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error) {
+	q := url.Values{"replay": {"1"}, "limit": {strconv.Itoa(limit)}}
+	if tenant != "" {
+		q.Set("tenant", tenant)
+	}
+	if kind != "" {
+		q.Set("kind", kind)
+	}
+	if withContext {
+		q.Set("context", "1")
+	}
+	var out []online.GoldenReplay
+	if err := b.get(ctx, "/api/online/golden?"+q.Encode(), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (b *REST) GoldenResults(ctx context.Context, tenant, kind, version string) (*GoldenResults, error) {
+	q := url.Values{"kind": {kind}}
+	if tenant != "" {
+		q.Set("tenant", tenant)
+	}
+	if version != "" {
+		q.Set("version", version)
+	}
+	var out GoldenResults
+	if err := b.get(ctx, "/api/online/golden/results?"+q.Encode(), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (b *REST) AddGoldenCase(ctx context.Context, in GoldenCaseInput) (*online.GoldenCase, error) {
+	var out online.GoldenCase
+	if err := b.post(ctx, "/api/online/golden", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (b *REST) RemoveGoldenCase(ctx context.Context, id string) (map[string]bool, error) {
+	var out map[string]bool
+	if err := b.delete(ctx, "/api/online/golden/"+url.PathEscape(id), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (b *REST) RegisterCorrection(ctx context.Context, in CorrectionInput) (*online.Correction, error) {
 	var out online.Correction
 	if err := b.post(ctx, "/api/online/corrections", in, &out); err != nil {
