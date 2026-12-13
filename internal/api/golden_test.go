@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -557,4 +558,116 @@ func TestRegisterCorrection_AfterAJudgeChangeTheBeforeIsTheNewJudgesOwn(t *testi
 	if got := f.correction(t, c.ID); got.State != online.CorrectionFailed {
 		t.Errorf("an unchanged agent under a looser rubric = %s %q, want failed", got.State, got.Verification.Reason)
 	}
+}
+
+func TestGoldenReviewFixes(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	at := f.now
+	put := func(id, tenant string, good bool) {
+		c := &online.GoldenCase{ID: id, Tenant: tenant, Kind: "rca", SessionID: "s-" + id, Good: good, CreatedAt: at, UpdatedAt: at}
+		c.Conversation = []adk.Invocation{{UserContent: adk.TextOnly("user", "q "+id)}}
+		if err := f.archive.UpsertGoldenCase(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The golden eval set of the empty tenant holds its own cases, not every tenant's.
+	put("c-none", "", true)
+	put("c-acme", "acme", true)
+	put("c-bad", "", false)
+	set, ok, err := f.archive.GetEvalSet(online.GoldenSetID("", "rca"))
+	if err != nil || !ok || len(set.EvalCases) != 1 || set.EvalCases[0].EvalID != "c-none" {
+		t.Fatalf("the empty tenant's set = %+v %v %v", set.EvalCases, ok, err)
+	}
+
+	// A case replayed twice at one version counts once, as in the comparison.
+	sc := func(c string, score float64, min int) online.GoldenScore {
+		return online.GoldenScore{CaseID: c, SessionID: fmt.Sprintf("r-%s-%d", c, min), Version: "v2", Metric: "m", Score: score, At: at.Add(time.Duration(min) * time.Minute)}
+	}
+	if err := f.archive.InsertGoldenScores("acme", "rca", []online.GoldenScore{sc("c-acme", 0, 1), sc("c-acme", 1, 2), sc("c-acme", 1, 3)}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.e.GoldenResults(member("acme"), "", "rca", "")
+	if err != nil || len(res.Versions) != 1 || res.Versions[0].Mean != 1 || res.Versions[0].PerMetric["m"] != 1 || res.Versions[0].Cases != 1 {
+		t.Fatalf("results = %+v %v, want the newest replay only", res.Versions, err)
+	}
+
+	// A case made by hand goes too when a bare disagreement leaves nothing a person stands behind.
+	id := f.seed("acme", 0.9, f.now.Add(-time.Hour), "v1", "why is checkout slow", "get_pods")
+	added, err := f.e.AddGoldenCase(adminInfo, "", id, "")
+	if err != nil || added.Source != online.GoldenManual {
+		t.Fatalf("add = %+v %v", added, err)
+	}
+	if _, err := f.e.LabelSession(adminInfo, "", labelIn(id, online.VerdictDisagree)); err != nil {
+		t.Fatal(err)
+	}
+	if _, still, _ := f.archive.GoldenCaseOfSession(id); still {
+		t.Error("a manual case with no truth left is kept")
+	}
+	// A case a label made becomes manual when a person adds it by hand.
+	if _, err := f.e.LabelSession(adminInfo, "", labelIn(id, online.VerdictAgree)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := f.e.AddGoldenCase(adminInfo, "", id, ""); err != nil || again.Source != online.GoldenManual {
+		t.Errorf("label-made case added by hand = %+v %v", again, err)
+	}
+
+	// The same change registered by many callers at once is one correction.
+	f.seedBad("globex", 9)
+	var wg sync.WaitGroup
+	ids := make([]string, 12)
+	for i := range ids {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c, err := f.e.RegisterCorrection(member("globex"), mcptools.CorrectionInput{Tenant: "globex", Kind: "rca", What: "a knob", ChangeID: "rsi-7"})
+			if err == nil {
+				ids[i] = c.ID
+			}
+		}(i)
+	}
+	wg.Wait()
+	all, _ := f.e.Corrections(member("globex"), "", "")
+	if len(all) != 1 {
+		t.Errorf("corrections for one change id = %d, want 1", len(all))
+	}
+	for _, got := range ids {
+		if got != all[0].ID {
+			t.Errorf("a caller got correction %q, want %q", got, all[0].ID)
+		}
+	}
+}
+
+func TestAReplayThatIsNotScoredKeepsNoEvidence(t *testing.T) {
+	e, sessions, _, _ := newTestEngine(t, anchorConfig)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	body := replayBody("0000000000070001", now.UnixMilli(), "case-nope", "v2", "why is it down", "an answer")
+	spans := body["resourceSpans"].([]any)[0].(map[string]any)["scopeSpans"].([]any)[0].(map[string]any)["spans"].([]any)
+	llm := spans[1].(map[string]any)
+	llm["attributes"] = append(llm["attributes"].([]any), map[string]any{"key": adk.EgoEvidenceDocuments,
+		"value": map[string]any{"stringValue": `[{"id":"d1","content":"the pod was restarted by the kubelet"}]`}})
+	sessions.Ingest(body)
+	id := "otlp-000000000007"
+	if err := sessions.flushEvidence(); err != nil {
+		t.Fatal(err)
+	}
+	if n := evidenceRefs(t, e.store, id); n == 0 {
+		t.Fatal("the fixture stored no context document")
+	}
+	e.process(context.Background(), id)
+	if n := evidenceRefs(t, e.store, id); n != 0 {
+		t.Errorf("a replay of an unknown case kept %d context documents", n)
+	}
+	if e.status().Counts[countGoldenUnknown] != 1 {
+		t.Errorf("counts = %v", e.status().Counts)
+	}
+}
+
+func evidenceRefs(t *testing.T, s *SQLiteStore, session string) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM evidence_refs WHERE session_id = ?`, session).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

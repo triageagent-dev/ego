@@ -168,7 +168,8 @@ func (e *OnlineEngine) promoteLabel(l *online.Label, rec onlineEvalRow) {
 	}
 	c.ApplyLabel(*l, e.conf().Findings.MinScore)
 	c.UpdatedAt = l.CreatedAt
-	if len(c.Truth) == 0 && c.Source == online.GoldenFromLabel {
+	// Nothing a person stands behind is left, however the case was made: it is no anchor and no reference.
+	if len(c.Truth) == 0 {
 		if !isNew {
 			if err := e.store.DeleteGoldenCase(c.ID); err != nil {
 				logx.Warnf("golden: removing case %s: %v", c.ID, err)
@@ -210,15 +211,16 @@ func goldenEvaluators(p online.Profile, c *online.GoldenCase) []evaluatorConfigD
 
 // processGolden scores the replay of a golden case: a session whose spans carry ego.golden_case. The case must be
 // of the sender's own tenant. The scores go to golden_scores and a "golden" run of the version, never to the live
-// series; the session's record in online_evals keeps it from being scored twice and carries the spend.
-func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID string, spans []*tracepkg.Span, invocations []adk.Invocation, caseID string) {
+// series; the session's record in online_evals keeps it from being scored twice and carries the spend. It reports
+// whether the replay was scored, which is when its context documents are kept.
+func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID string, spans []*tracepkg.Span, invocations []adk.Invocation, caseID string) (scored bool) {
 	if !e.conf().Golden.Enabled {
 		e.count(countGoldenOff)
-		return
+		return false
 	}
 	if len(invocations) == 0 {
 		e.count(online.SkipNoInvocs)
-		return
+		return false
 	}
 	f := online.FeaturesOf(sessionID, spans, e.tenantAttr)
 	label := f.Tenant
@@ -226,27 +228,27 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 	c, ok, err := e.store.GoldenCase(caseID)
 	if err != nil {
 		logx.Errorf("golden: %v", err)
-		return
+		return false
 	}
 	// A case of another tenant is answered as one that does not exist.
 	if !ok || c.Tenant != f.Tenant {
 		e.count(countGoldenUnknown)
-		return
+		return false
 	}
 	p, ok := e.conf().Match(c.Kind, f.Service, label)
 	if !ok {
 		e.count(online.SkipNoProfile)
-		return
+		return false
 	}
 	f.Kind = c.Kind
 	now := e.now()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	if n, err := e.store.GoldenReplaysSince(f.Tenant, day.UnixMilli()); err != nil {
 		logx.Errorf("golden: %v", err)
-		return
+		return false
 	} else if n >= goldenReplaysPerCase*e.conf().Golden.MaxCases {
 		e.count(countGoldenCap)
-		return
+		return false
 	}
 	covered := len(invocations)
 	// Turn n of the replay answers turn n of the case; what one has beyond the other has nothing to be compared with.
@@ -261,7 +263,7 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 	reserved, ok := e.budget.Reserve(p, sender, false, 2*judgedTokens(invocations), now)
 	if !ok {
 		e.count(online.SkipBudget)
-		return
+		return false
 	}
 	evalCtx, cancel := context.WithTimeout(ctx, onlineEvalTimeout)
 	defer cancel()
@@ -286,7 +288,7 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 	defer e.sessions.purgeGate.RUnlock()
 	if e.sessions.purgedSince(mark, sessionID, c.SessionID) {
 		e.persistSpend(now, actual.JudgeTokens)
-		return
+		return false
 	}
 	version := f.Version
 	if version == "" {
@@ -310,6 +312,7 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 		logx.Errorf("golden: storing the record of %s: %v", sessionID, err)
 	}
 	e.count(countGoldenReplayed)
+	return true
 }
 
 // recordedScores is, per case, the scores it was recorded with: what a first replay is compared with. They are the
@@ -466,13 +469,12 @@ func (e *OnlineEngine) AddGoldenCase(info RoleInfo, by, sessionID, note string) 
 	now := e.now()
 	e.gmu.Lock()
 	defer e.gmu.Unlock()
-	c, isNew, ok := e.caseFor(rec, now)
+	c, _, ok := e.caseFor(rec, now)
 	if !ok {
 		return nil, &statusError{http.StatusConflict, "the session has no conversation to keep, or one too long for a case"}
 	}
-	if isNew {
-		c.Source = online.GoldenManual
-	}
+	// Added by hand, whatever made it first: the person now stands behind all of its scores.
+	c.Source = online.GoldenManual
 	if len(c.Scores) == 0 {
 		return nil, &statusError{http.StatusConflict, "the session has no online score to stand behind"}
 	}
@@ -563,10 +565,9 @@ func (e *OnlineEngine) GoldenResults(info RoleInfo, tenant, kind, version string
 		sums, counts := map[string]float64{}, map[string]int{}
 		var total float64
 		var n int
-		for _, s := range scores {
-			if s.Version != v {
-				continue
-			}
+		// The newest score of each (case, metric), as the comparison counts them: a case replayed twice at one
+		// version counts once.
+		for _, s := range online.LatestGoldenScores(scores, v) {
 			seen[s.CaseID] = true
 			sums[s.Metric] += s.Score
 			counts[s.Metric]++
@@ -622,15 +623,14 @@ func (s *SQLiteStore) goldenEvalSet(id string) (adk.EvalSet, bool, error) {
 	if !ok {
 		return adk.EvalSet{}, false, nil
 	}
-	cases, err := s.GoldenCases(tenant, kind, maxGoldenListed, true)
+	// Exactly this tenant: the empty tenant is one (sessions sent with no label), not "every tenant".
+	cases, err := s.GoldenReferences(tenant, kind, maxGoldenListed)
 	if err != nil {
 		return adk.EvalSet{}, false, err
 	}
 	set := adk.EvalSet{EvalSetID: id, Name: "golden · " + tenant + " · " + kind}
 	for _, c := range cases {
-		if c.Good {
-			set.EvalCases = append(set.EvalCases, adk.EvalCase{EvalID: c.ID, Conversation: c.Conversation})
-		}
+		set.EvalCases = append(set.EvalCases, adk.EvalCase{EvalID: c.ID, Conversation: c.Conversation})
 	}
 	return set, len(set.EvalCases) > 0, nil
 }

@@ -208,6 +208,22 @@ func latestByCase(scores []GoldenScore) map[caseMetric]GoldenScore {
 	return out
 }
 
+// LatestGoldenScores is the scores of one version, the newest of each (case, metric), ordered by case and metric.
+func LatestGoldenScores(scores []GoldenScore, version string) []GoldenScore {
+	var at []GoldenScore
+	for _, s := range scores {
+		if s.Version == version {
+			at = append(at, s)
+		}
+	}
+	var out []GoldenScore
+	for _, s := range latestByCase(at) {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CaseID+"\x00"+out[i].Metric < out[j].CaseID+"\x00"+out[j].Metric })
+	return out
+}
+
 // GoldenVersions lists the versions scores were replayed at, the one replayed first first.
 func GoldenVersions(scores []GoldenScore) []string {
 	first := map[string]time.Time{}
