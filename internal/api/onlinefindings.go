@@ -740,6 +740,21 @@ func (e *OnlineEngine) RegisterCorrection(info RoleInfo, in mcptools.CorrectionI
 	c.Verification.WindowEnd = at.Add(e.conf().Findings.VerifyWithin.D()).UTC()
 
 	e.fmu.Lock()
+	// Checked again under fmu with the insert: two retries of one change that both passed the check above must
+	// still record one correction.
+	if in.ChangeID != "" {
+		prior, err := e.store.OnlineCorrections("", in.Kind, 0)
+		if err != nil {
+			e.fmu.Unlock()
+			return nil, err
+		}
+		for _, p := range prior {
+			if p.Tenant == in.Tenant && p.ChangeID == in.ChangeID {
+				e.fmu.Unlock()
+				return p, nil
+			}
+		}
+	}
 	// Counted under fmu with the insert, so two callers cannot both take the last slot.
 	if n, err := e.store.CountOnlineCorrections(c.Tenant, c.Kind, online.CorrectionPending); err != nil {
 		e.fmu.Unlock()

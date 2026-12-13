@@ -260,16 +260,18 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	// are explained from them.
 	// The replay of a golden case is scored against the case and kept out of the live series, the sampler and its
 	// caps (golden.go).
-	if caseID := goldenCaseOf(tr.AllSpans); caseID != "" {
-		e.processGolden(ctx, mark, sessionID, tr.AllSpans, invocations, caseID)
-		return
-	}
 	keepEvidence := scored
 	defer func() {
 		if !keepEvidence {
 			e.sessions.DropEvidence(sessionID)
 		}
 	}()
+	// A session that names a case and is not scored (an unknown case, the cap, the budget) keeps no context documents
+	// either: the attribute is the sender's to set, and must not be a way round that cleanup.
+	if caseID := goldenCaseOf(tr.AllSpans); caseID != "" {
+		keepEvidence = e.processGolden(ctx, mark, sessionID, tr.AllSpans, invocations, caseID) || scored
+		return
+	}
 	f := online.FeaturesOf(sessionID, tr.AllSpans, e.tenantAttr)
 	if f.Kind == "" {
 		e.count(online.SkipNoKind)

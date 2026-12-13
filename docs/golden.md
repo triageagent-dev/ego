@@ -23,9 +23,9 @@ memory limit and the 90 days of online rows do not remove it.
 
 - **A label makes a case.** `label_session` (or the thumbs on a session card) on an online-scored session creates its
   case, or folds into the one it already is: an agreement or a given score sets the metric's truth, a disagreement
-  with no score removes it. A case left with no truth is removed.
+  with no score removes it. A case left with no truth is removed, however it was made.
 - **By hand.** `add_golden_case` (`POST /api/online/golden` `{sessionId, note?}`) takes the session's scores as they
-  are: the person stands behind them. `remove_golden_case` (`DELETE /api/online/golden/{id}`) deletes a case and the
+  are: the person stands behind them, and the case's source reads `manual` from then on, whatever made it first. `remove_golden_case` (`DELETE /api/online/golden/{id}`) deletes a case and the
   scores of its replays; the session and its labels stay.
 - **good.** A case is good when no score of the session is below `findings.minScore`, counting for each metric the
   person's score where there is one and the judge's otherwise, and at least one is a person's: its conversation is then

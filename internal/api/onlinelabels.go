@@ -51,7 +51,8 @@ type labelsMetricDTO struct {
 	GatedTenants []string `json:"gatedTenants,omitempty"`
 	// Drift is the mean absolute difference between the last anchor pass's new scores and the labelled scores.
 	Drift *float64 `json:"drift,omitempty"`
-	// DriftGated is true when that drift is over findings.maxDrift, which keeps the metric out of findings everywhere.
+	// DriftGated is true when the drift over the anchors of at least one tenant the caller sees is over
+	// findings.maxDrift, which keeps the metric out of that tenant's findings.
 	DriftGated bool       `json:"driftGated,omitempty"`
 	DriftN     int        `json:"driftN,omitempty"`
 	DriftAt    *time.Time `json:"driftAt,omitempty"`
