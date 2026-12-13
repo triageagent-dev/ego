@@ -63,3 +63,27 @@ func TestCompressAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptsGzip(t *testing.T) {
+	for _, c := range []struct {
+		headers []string
+		want    bool
+	}{
+		{[]string{"gzip, deflate, br"}, true},
+		{[]string{"br", "GZIP"}, true},
+		{[]string{"gzip ; q=1"}, true},
+		{[]string{"gzip;q=0.5"}, true},
+		{[]string{"gzip;q=0"}, false},
+		{[]string{"gzip; q=0.000"}, false},
+		{[]string{"br"}, false},
+		{nil, false},
+	} {
+		r := httptest.NewRequest("GET", "/api/runs", nil)
+		for _, h := range c.headers {
+			r.Header.Add("Accept-Encoding", h)
+		}
+		if got := acceptsGzip(r); got != c.want {
+			t.Errorf("%q: %v, want %v", c.headers, got, c.want)
+		}
+	}
+}
