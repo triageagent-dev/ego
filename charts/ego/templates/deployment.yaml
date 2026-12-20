@@ -52,6 +52,11 @@ spec:
             - --addr=:{{ .Values.listenPort }}
             - --otlp-addr=:4318
             - --otlp-grpc-addr=:4317
+            {{- if (.Values.uiTLS).enabled }}
+            - --tls-cert=/etc/ego/ui-tls/tls.crt
+            - --tls-key=/etc/ego/ui-tls/tls.key
+            - --tls-client-ca=/etc/ego/ui-tls/clients-ca.crt
+            {{- end }}
             {{- if .Values.otlpTLS.secretName }}
             - --otlp-tls-cert=/etc/ego/otlp-tls/tls.crt
             - --otlp-tls-key=/etc/ego/otlp-tls/tls.key
@@ -259,6 +264,11 @@ spec:
           volumeMounts:
             - name: session-db
               mountPath: /data
+            {{- if (.Values.uiTLS).enabled }}
+            - name: ui-tls
+              mountPath: /etc/ego/ui-tls
+              readOnly: true
+            {{- end }}
             {{- if .Values.otlpTLS.secretName }}
             - name: otlp-tls
               mountPath: /etc/ego/otlp-tls
@@ -326,6 +336,11 @@ spec:
         - name: session-db
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.claimName }}
+        {{- if (.Values.uiTLS).enabled }}
+        - name: ui-tls
+          secret:
+            secretName: {{ include "ego.name" . }}-ui-tls
+        {{- end }}
         {{- if .Values.otlpTLS.secretName }}
         - name: otlp-tls
           secret:

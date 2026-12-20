@@ -537,6 +537,11 @@ them a certificate: `--otlp-tls-cert` and `--otlp-tls-key` (`EGO_OTLP_TLS_CERT`,
 re-reading the pair when the files change, and the chart's `otlpTLS.secretName` mounts a `kubernetes.io/tls` Secret
 for them. Point the exporters at the same endpoints with TLS on, so the bearer token is not sent in clear text.
 
+The UI, REST API and `/mcp` port is plain HTTP unless `--tls-cert` and `--tls-key` are given; `--tls-client-ca` then
+also requires every caller to present a certificate of that CA (mutual TLS). The health port stays plain. In the
+chart, `uiTLS.enabled` makes the certificates and turns both on, and `httpRoute.tlsBackend` points agentgateway at
+ego over it. `ego mcp` cannot present a client certificate, so it cannot call such a server.
+
 Roles: `admin`, `member` (default, full read/write) and `viewer` (read-only), assigned to a GitHub user or team and
 optionally limited to certain agent names. A limited role sees only the sessions, traces and runs that involve one
 of its agents (a session counts as the agent that appears on its spans; one without an agent name is hidden), gets
@@ -639,6 +644,7 @@ Every flag of `ego serve` can be set from the environment as `EGO_<NAME>`:
 | `EGO_ADMIN_GITHUB_USERS`, `EGO_DEFAULT_ROLE` | `--admin-github-users`, `--default-role` | Roles |
 | `EGO_OTLP_TOKEN_FILE` | `--otlp-token-file` | Shared bearer token for the OTLP receivers (sender tokens work too; with neither, pushes are refused) |
 | `EGO_OTLP_TLS_CERT`, `EGO_OTLP_TLS_KEY` | `--otlp-tls-cert`, `--otlp-tls-key` | PEM pair that turns on TLS for the OTLP receivers (both or neither; re-read when the files change) |
+| `EGO_TLS_CERT`, `EGO_TLS_KEY`, `EGO_TLS_CLIENT_CA` | `--tls-cert`, `--tls-key`, `--tls-client-ca` | TLS for the UI, REST API and `/mcp` port; the CA also requires a client certificate |
 | `EGO_TRUSTED_PROXIES` | `--trusted-proxies` | Addresses or CIDRs of the gateways in front of ego; a request from one counts, for the per-source limits on refused tokens, against the client in its `X-Forwarded-For`, not the gateway every client shares |
 | `EGO_EVAL_DAILY_TOKENS` | `--eval-daily-tokens` | Judge tokens interactive evaluation may use per UTC day (default 5000000, 0: unlimited) |
 | `EGO_EVAL_LIMITS_FILE` | `--eval-limits-file` | JSON file with the limits per signed-in member and per judge model (`userConcurrent`, `userPerMinute`, `models`: name or `*` to `{weight, dailyTokens}`). Set, the settings page shows them read only; unset (a local run), an admin edits them on the settings page |

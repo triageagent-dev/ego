@@ -1,5 +1,8 @@
 {{- if .Values.httpRoute.enabled }}
 {{- $r := .Values.httpRoute }}
+{{- if ne ((.Values.uiTLS).enabled | default false) ($r.tlsBackend | default false) }}
+{{- fail "uiTLS.enabled and httpRoute.tlsBackend go together: a route to a TLS port needs the TLS backend, and the TLS backend needs the port to serve TLS" }}
+{{- end }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -45,8 +48,7 @@ spec:
               type: ReplacePrefixMatch
               replacePrefixMatch: /
       backendRefs:
-        - name: {{ include "ego.name" . }}
-          port: 8001
+        {{- include "ego.routeBackend" . | nindent 8 }}
     - matches:
         {{- range $r.rootPaths }}
         - path:
@@ -54,8 +56,7 @@ spec:
             value: {{ . }}
         {{- end }}
       backendRefs:
-        - name: {{ include "ego.name" . }}
-          port: 8001
+        {{- include "ego.routeBackend" . | nindent 8 }}
 {{- if $r.aliasName }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -87,7 +88,26 @@ spec:
               type: ReplacePrefixMatch
               replacePrefixMatch: /
       backendRefs:
-        - name: {{ include "ego.name" . }}
-          port: 8001
+        {{- include "ego.routeBackend" . | nindent 8 }}
+{{- end }}
+{{- if $r.tlsBackend }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: {{ include "ego.name" . }}-ui-tls
+  labels:
+    {{- include "ego.labels" . | nindent 4 }}
+spec:
+  policies:
+    tls:
+      caCertificateRefs:
+        - kind: ConfigMap
+          name: {{ include "ego.name" . }}-ui-tls-ca
+      mtlsCertificateRef:
+        - name: {{ include "ego.name" . }}-ui-client
+  static:
+    host: {{ include "ego.name" . }}.{{ .Release.Namespace }}.svc.cluster.local
+    port: 8001
 {{- end }}
 {{- end }}
