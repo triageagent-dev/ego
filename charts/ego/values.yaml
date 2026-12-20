@@ -274,6 +274,13 @@ networkPolicy:
   enabled: false
   ingress: []
 
+# -- CA certificates ego trusts for its own outgoing https calls, next to the system ones: a ConfigMap in the release's
+# namespace holding a PEM bundle under `key`, mounted and named in SSL_CERT_DIR. For a decision-model gateway or any
+# other service served by a private CA.
+trustedCA:
+  configMap: ""
+  key: ca.crt
+
 # -- Mutual TLS for the UI, REST API and /mcp port (listenPort): ego serves it over TLS and lets in only callers that
 # present a certificate of the callers' CA. The chart makes both CAs and pairs, keeps them across upgrades (delete the
 # Secrets and upgrade to replace them; ego reads the new files without a restart): the server pair in Secret <name>-ui-tls, the one callers
