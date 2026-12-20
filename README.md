@@ -537,6 +537,9 @@ them a certificate: `--otlp-tls-cert` and `--otlp-tls-key` (`EGO_OTLP_TLS_CERT`,
 re-reading the pair when the files change, and the chart's `otlpTLS.secretName` mounts a `kubernetes.io/tls` Secret
 for them. Point the exporters at the same endpoints with TLS on, so the bearer token is not sent in clear text.
 
+Calls ego makes to a service served by a private CA (the decision model's gateway, say) need that CA: the chart's
+`trustedCA.configMap` mounts a PEM bundle from a ConfigMap and adds it to the system CAs through `SSL_CERT_DIR`.
+
 The UI, REST API and `/mcp` port is plain HTTP unless `--tls-cert` and `--tls-key` are given; `--tls-client-ca` then
 also requires every caller to present a certificate of that CA (mutual TLS). The health port stays plain. In the
 chart, `uiTLS.enabled` makes the certificates and turns both on, and `httpRoute.tlsBackend` points agentgateway at

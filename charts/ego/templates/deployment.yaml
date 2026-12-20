@@ -227,6 +227,10 @@ spec:
             - name: EGO_DECISION_API_KEY_FILE
               value: /var/run/secrets/ego/jev/JEV_API_KEY
             {{- end }}
+            {{- with (.Values.trustedCA).configMap }}
+            - name: SSL_CERT_DIR
+              value: /etc/ego/trusted-ca
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -264,6 +268,11 @@ spec:
           volumeMounts:
             - name: session-db
               mountPath: /data
+            {{- if (.Values.trustedCA).configMap }}
+            - name: trusted-ca
+              mountPath: /etc/ego/trusted-ca
+              readOnly: true
+            {{- end }}
             {{- if (.Values.uiTLS).enabled }}
             - name: ui-tls
               mountPath: /etc/ego/ui-tls
@@ -336,6 +345,14 @@ spec:
         - name: session-db
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.claimName }}
+        {{- if (.Values.trustedCA).configMap }}
+        - name: trusted-ca
+          configMap:
+            name: {{ .Values.trustedCA.configMap }}
+            items:
+              - key: {{ .Values.trustedCA.key | default "ca.crt" }}
+                path: ca.crt
+        {{- end }}
         {{- if (.Values.uiTLS).enabled }}
         - name: ui-tls
           secret:
