@@ -457,6 +457,12 @@ func serveCmd(args []string) error {
 		"PEM certificate that turns on TLS for the OTLP receivers (4317 and 4318), so sender tokens do not cross the network in clear text; needs --otlp-tls-key; the pair is re-read when the files change; falls back to EGO_OTLP_TLS_CERT")
 	otlpTLSKey := fs.String("otlp-tls-key", env("OTLP_TLS_KEY"),
 		"PEM private key for --otlp-tls-cert; falls back to EGO_OTLP_TLS_KEY")
+	tlsCert := fs.String("tls-cert", env("TLS_CERT"),
+		"PEM certificate that turns on TLS for the UI, REST API and /mcp port (--addr); needs --tls-key; the pair is re-read when the files change; falls back to EGO_TLS_CERT")
+	tlsKey := fs.String("tls-key", env("TLS_KEY"),
+		"PEM private key for --tls-cert; falls back to EGO_TLS_KEY")
+	tlsClientCA := fs.String("tls-client-ca", env("TLS_CLIENT_CA"),
+		"PEM CA certificates; every caller of the --addr port must then present a certificate signed by one of them (mutual TLS); read at start; needs --tls-cert; falls back to EGO_TLS_CLIENT_CA")
 	trustedProxies := fs.String("trusted-proxies", env("TRUSTED_PROXIES"),
 		"comma-separated addresses or CIDRs of the gateways in front of ego; a request from one of them is counted, for the per-source limits on refused tokens, against the client named in its X-Forwarded-For instead of the gateway that every client shares; falls back to EGO_TRUSTED_PROXIES")
 	sessionMemory := fs.Int("session-memory", envIntOrDefault("SESSION_MEMORY", api.DefaultSessionMemory),
@@ -602,7 +608,7 @@ func serveCmd(args []string) error {
 	return api.Serve(*addr, *otlpAddr, *otlpGRPCAddr, *healthAddr, *sessionDB, sessionSecret, githubOAuth, adminUsers, *defaultRole,
 		api.SessionLimits{Memory: *sessionMemory, MemoryMB: *sessionMemoryMB, Retention: *sessionRetention, SampledRetention: *sampledRetention, RunsRetention: *runsRetention, ArchiveAlertPercent: *archiveAlertPercent, UsageTenantAttr: *usageTenantAttr, EvalDailyTokens: *evalDailyTokens, EvalLimitsFile: *evalLimitsFile,
 			SegmentIdle: *segmentIdle, SegmentMaxSpans: *segmentMaxSpans, SegmentMaxAge: *segmentMaxAge,
-			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, api.NewSecretFile(*otlpTokenFile, otlpToken, api.ValidOTLPToken), api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, *trustedProxies)
+			ContentMaxChars: *contentMaxChars, InstructionsMaxChars: *instructionsMaxChars}, *onlineConfig, api.NewSecretFile(*otlpTokenFile, otlpToken, api.ValidOTLPToken), api.OTLPTLS{CertFile: *otlpTLSCert, KeyFile: *otlpTLSKey}, api.UITLS{CertFile: *tlsCert, KeyFile: *tlsKey, ClientCAFile: *tlsClientCA}, *trustedProxies)
 }
 
 // envIntOrDefault reads an integer env var, falling back to def when it is

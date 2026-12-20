@@ -1,0 +1,58 @@
+{{- if (.Values.uiTLS).enabled }}
+{{- /* Two CAs made by helm: one signs ego's certificate, one the callers'. Their keys are not kept. Like the pairs they
+survive upgrades, which find the Secrets; delete both Secrets and upgrade to replace everything. */}}
+{{- $name := include "ego.name" . }}
+{{- $ns := .Release.Namespace }}
+{{- $server := lookup "v1" "Secret" $ns (printf "%s-ui-tls" $name) }}
+{{- $client := lookup "v1" "Secret" $ns (printf "%s-ui-client" $name) }}
+{{- $ca := "" }}{{ $crt := "" }}{{ $key := "" }}{{ $cca := "" }}{{ $ccrt := "" }}{{ $ckey := "" }}
+{{- if and $server $server.data (hasKey $server.data "clients-ca.crt") $client $client.data (hasKey $client.data "tls.key") }}
+{{- $ca = index $server.data "ca.crt" }}{{ $crt = index $server.data "tls.crt" }}{{ $key = index $server.data "tls.key" }}
+{{- $cca = index $server.data "clients-ca.crt" }}{{ $ccrt = index $client.data "tls.crt" }}{{ $ckey = index $client.data "tls.key" }}
+{{- else }}
+{{- $hosts := list "localhost" }}
+{{- range $svc := prepend (.Values.serviceAliases | default list) $name }}
+{{- $hosts = concat $hosts (list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.cluster.local" $svc $ns)) }}
+{{- end }}
+{{- $genCA := genCA "ego-ui-ca" 3650 }}
+{{- $pair := genSignedCert (printf "%s.%s.svc" $name $ns) (list "127.0.0.1") $hosts 3650 $genCA }}
+{{- $genCallers := genCA "ego-ui-callers-ca" 3650 }}
+{{- $caller := genSignedCert "ego-ui-caller" nil (list "ego-ui-caller") 3650 $genCallers }}
+{{- $ca = $genCA.Cert | b64enc }}{{ $crt = $pair.Cert | b64enc }}{{ $key = $pair.Key | b64enc }}
+{{- $cca = $genCallers.Cert | b64enc }}{{ $ccrt = $caller.Cert | b64enc }}{{ $ckey = $caller.Key | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-ui-tls
+  labels:
+    {{- include "ego.labels" . | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $ca }}
+  tls.crt: {{ $crt }}
+  tls.key: {{ $key }}
+  clients-ca.crt: {{ $cca }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-ui-client
+  labels:
+    {{- include "ego.labels" . | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $ca }}
+  tls.crt: {{ $ccrt }}
+  tls.key: {{ $ckey }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-ui-tls-ca
+  labels:
+    {{- include "ego.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- $ca | b64dec | nindent 4 }}
+{{- end }}

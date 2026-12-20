@@ -274,11 +274,25 @@ networkPolicy:
   enabled: false
   ingress: []
 
+# -- Mutual TLS for the UI, REST API and /mcp port (listenPort): ego serves it over TLS and lets in only callers that
+# present a certificate of the callers' CA. The chart makes both CAs and pairs, keeps them across upgrades (delete the
+# Secrets and upgrade to replace them; ego reads the new files without a restart): the server pair in Secret <name>-ui-tls, the one callers
+# present in Secret <name>-ui-client (tls.crt, tls.key, ca.crt: ego's CA), and ego's CA in ConfigMap <name>-ui-tls-ca.
+# The health port stays plain. A gateway in front needs httpRoute.tlsBackend; curl over a port-forward (to localhost)
+# needs the client pair, and `ego mcp` cannot connect. After a change of serviceAliases, delete both Secrets and
+# upgrade, so that the certificate names them. A render with no cluster access (`helm template`) cannot find the
+# Secrets and makes new certificates every time.
+uiTLS:
+  enabled: false
+
 # -- Gateway API HTTPRoutes. The UI is built unprefixed, so its assets and
 # API live at root paths; rootPaths lists the ones claimed on the shared
 # host. A new endpoint under /api needs an entry here, and so does /mcp (the
 # MCP tools for agents).
 httpRoute:
+  # -- The gateway is agentgateway and reaches ego over uiTLS: the routes point at an AgentgatewayBackend that checks
+  # ego's certificate and presents the client pair. Required when uiTLS.enabled and httpRoute.enabled are both on.
+  tlsBackend: false
   enabled: false
   hostname: ""
   parentRef:

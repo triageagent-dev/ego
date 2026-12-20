@@ -56,11 +56,18 @@ const persistInterval = 10 * time.Second
 // The UI is baked into the binary via the ui package's go:embed (see Makefile's build-ui - embedding reads
 // whatever was on disk in ui/dist at `go build` time). Blocks until any listener returns an error or the
 // process receives SIGINT/SIGTERM, in which case it flushes a final snapshot before returning.
-func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecret string, githubOAuth *GitHubOAuthConfig, adminGitHubUsers []string, defaultRole string, limits SessionLimits, onlineConfigPath string, otlpToken *SecretFile, otlpTLS OTLPTLS, trustedProxyList string) error {
+func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecret string, githubOAuth *GitHubOAuthConfig, adminGitHubUsers []string, defaultRole string, limits SessionLimits, onlineConfigPath string, otlpToken *SecretFile, otlpTLS OTLPTLS, uiTLS UITLS, trustedProxyList string) error {
 	if err := otlpTLS.check(); err != nil {
 		return err
 	}
 	proxies, err := parseTrustedProxies(trustedProxyList)
+	if err != nil {
+		return err
+	}
+	if err := uiTLS.check(); err != nil {
+		return err
+	}
+	uiTLSConfig, err := uiTLS.config()
 	if err != nil {
 		return err
 	}
@@ -361,7 +368,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	topMux.Handle(mcpPath, mcpRoute(sessionSecret, senderStore, roleStore, roleOrg, ghTokens, revoked, mcpTools, mcpSignIn))
 
 	go func() {
-		logx.Infof("ego listening on %s", addr)
+		logx.Infof("ego listening on %s (TLS %t, client certificate required %t)", addr, uiTLSConfig != nil, uiTLS.ClientCAFile != "")
 		// No write timeout: the live feed, server-sent events and streaming evaluations are long-lived.
 		publicHost := ""
 		if githubOAuth != nil {
@@ -379,7 +386,7 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 		if sessionSecret == "" && listensOnLoopback(addr) {
 			handler = loopbackHostOnly(handler)
 		}
-		errCh <- newHTTPServer(addr, handler, 120*time.Second, 0).ListenAndServe()
+		errCh <- listenAndServe(newHTTPServer(addr, handler, 120*time.Second, 0), uiTLSConfig)
 	}()
 
 	sigCh := make(chan os.Signal, 1)

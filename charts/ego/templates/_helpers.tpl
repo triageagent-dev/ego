@@ -26,3 +26,15 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- $s := .Values.secretManager.secrets -}}
 {{- if and .Values.secretManager.enabled (or $s.otlpToken .Values.auth.enabled $s.discordWebhook $s.jevKey) }}true{{ end -}}
 {{- end }}
+
+{{/* What a route sends to: the Service, or with httpRoute.tlsBackend the backend that reaches it over mutual TLS. */}}
+{{- define "ego.routeBackend" -}}
+{{- if .Values.httpRoute.tlsBackend -}}
+- group: agentgateway.dev
+  kind: AgentgatewayBackend
+  name: {{ include "ego.name" . }}-ui-tls
+{{- else -}}
+- name: {{ include "ego.name" . }}
+  port: 8001
+{{- end }}
+{{- end }}
