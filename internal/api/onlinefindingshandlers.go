@@ -169,7 +169,7 @@ func onlineCorrectionsHandler(e *OnlineEngine) http.HandlerFunc {
 }
 
 // onlineGoldenHandler implements GET /api/online/golden?tenant=&kind=&limit= (the cases, without their
-// conversations; with replay=1 the cases as an agent replays them, and context=1 adds the context documents) and
+// conversations; with replay=1 the cases as an agent replays them, offset skips cases and context=1 adds the context documents) and
 // POST (a session becomes a case: a write, so a viewer and a sender's token get 403).
 func onlineGoldenHandler(e *OnlineEngine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -177,10 +177,11 @@ func onlineGoldenHandler(e *OnlineEngine) http.HandlerFunc {
 		case http.MethodGet:
 			q := r.URL.Query()
 			limit, _ := strconv.Atoi(q.Get("limit"))
+			offset, _ := strconv.Atoi(q.Get("offset"))
 			var out any
 			var err error
 			if q.Get("replay") == "1" {
-				out, err = e.GoldenReplays(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), limit, q.Get("context") == "1")
+				out, err = e.GoldenReplays(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), limit, offset, q.Get("context") == "1")
 			} else {
 				out, err = e.GoldenCases(roleInfoOrOpen(r.Context()), q.Get("tenant"), q.Get("kind"), limit)
 			}

@@ -94,8 +94,8 @@ type Backend interface {
 	// the caller's own identity, which the backend knows; the tool cannot name one.
 	LabelSession(ctx context.Context, in LabelInput) (*online.Label, error)
 	// GoldenCases answers get_golden_cases: the caller's tenants' golden cases as an agent replays them, the inputs
-	// without the recorded answers.
-	GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error)
+	// without the recorded answers, past the first offset. An answer is bounded in size and may hold fewer than limit.
+	GoldenCases(ctx context.Context, tenant, kind string, limit, offset int, withContext bool) ([]online.GoldenReplay, error)
 	// GoldenResults answers get_golden_results: the replays of one (tenant, kind) per version, and one version
 	// against what came before it.
 	GoldenResults(ctx context.Context, tenant, kind, version string) (*GoldenResults, error)

@@ -268,8 +268,21 @@ func (e *OnlineEngine) process(ctx context.Context, sessionID string) {
 	}()
 	// A session that names a case and is not scored (an unknown case, the cap, the budget) keeps no context documents
 	// either: the attribute is the sender's to set, and must not be a way round that cleanup.
-	if caseID := goldenCaseOf(tr.AllSpans); caseID != "" {
-		keepEvidence = e.processGolden(ctx, mark, sessionID, tr.AllSpans, invocations, caseID) || scored
+	caseID := goldenCaseOf(tr.AllSpans)
+	live := false
+	if caseID != "" && scored {
+		// The live series scored it before a span named the case (a slow turn ends its root span late, or a later turn
+		// names one). The replay counts, and the live scores stay: the attribute is the sender's, and must not remove a
+		// score.
+		rec, _, err := e.store.OnlineEval(sessionID)
+		if err != nil {
+			logx.Errorf("online: %v", err)
+			return
+		}
+		live = rec.Lane != laneGolden
+	}
+	if caseID != "" {
+		keepEvidence = e.processGolden(ctx, mark, sessionID, tr.AllSpans, invocations, caseID, live) || scored
 		return
 	}
 	f := online.FeaturesOf(sessionID, tr.AllSpans, e.tenantAttr)

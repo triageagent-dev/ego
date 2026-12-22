@@ -49,7 +49,7 @@ func TestALabelMakesTheSessionAGoldenCase(t *testing.T) {
 		t.Errorf("case = %+v", c)
 	}
 	// The stored case holds the conversation; the agent is handed the inputs and what the reference called, no answer.
-	replays, err := f.e.GoldenReplays(member("acme"), "", "rca", 0, false)
+	replays, err := f.e.GoldenReplays(member("acme"), "", "rca", 0, 0, false)
 	if err != nil || len(replays) != 1 || len(replays[0].Turns) != 1 || replays[0].Turns[0].User != "why is checkout slow" ||
 		len(replays[0].Tools) != 1 || replays[0].Tools[0] != "get_pods" {
 		t.Fatalf("replays = %+v %v", replays, err)
@@ -490,7 +490,7 @@ func TestGoldenCases_ARoleGetsItsOwnHoweverManyOthersKeep(t *testing.T) {
 	}
 	put("old/a", 5, 48*time.Hour)
 	put("new/b", maxGoldenListed+20, time.Hour)
-	got, err := f.e.GoldenReplays(RoleInfo{Role: RoleMember, Tenants: []string{"old/*"}}, "", "", 0, false)
+	got, err := f.e.GoldenReplays(RoleInfo{Role: RoleMember, Tenants: []string{"old/*"}}, "", "", 0, 0, false)
 	if err != nil || len(got) != 5 || len(got[0].Turns) != 1 {
 		t.Fatalf("the older sender's cases = %d %v, want its 5", len(got), err)
 	}
@@ -670,4 +670,154 @@ func evidenceRefs(t *testing.T, s *SQLiteStore, session string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Retention removes a session's trace first; a purge must still reach what outlives it.
+func TestPurgeSessionsReachesWhatOutlivesTheTrace(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	id := f.seed("acme", 0.9, f.now.Add(-time.Hour), "v1", "a private question", "get_pods")
+	other := f.seed("acme", 0.9, f.now.Add(-time.Hour), "v1", "another question", "get_pods")
+	for _, s := range []string{id, other} {
+		if _, err := f.e.LabelSession(adminInfo, "", labelIn(s, online.VerdictAgree)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.sessions.flushPersist(); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := f.archive.PruneSessions(time.Now().Add(time.Hour), time.Now().Add(time.Hour)); err != nil || len(ids) != 2 {
+		t.Fatalf("pruned %v %v, want both", ids, err)
+	}
+	f.sessions.mu.Lock()
+	f.sessions.sessions, f.sessions.order = map[string]*Session{}, nil
+	f.sessions.mu.Unlock()
+
+	// An evaluation a person started names its items by trace id: that is no session, and its results stay.
+	trace := strings.Repeat("ab", 16)
+	run, err := f.archive.CreateRun(runSpecSummaryDTO{Approach: "traces"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.archive.InsertRunResults(run.RunID, []runResultRowDTO{{ResultID: "res-1", RunID: run.RunID, EvalSetItemID: trace,
+		EvaluatorName: "m", EvaluatorType: "builtin", Status: "passed", CreatedAt: nowRFC3339()}}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.sessions.PurgeSessions([]string{trace}, false); err != nil || res.Sessions != 0 {
+		t.Fatalf("purge of a trace id = %+v %v, want nothing", res, err)
+	}
+	if rows, _ := f.archive.GetRunResults(run.RunID); len(rows) != 1 {
+		t.Errorf("the evaluation has %d results after a purge of its trace id, want 1", len(rows))
+	}
+
+	dry, err := f.sessions.PurgeSessions([]string{id, "nobody"}, true)
+	if err != nil || dry.Sessions != 1 || dry.Labels != 1 || dry.Scores != 1 {
+		t.Fatalf("dry run = %+v %v", dry, err)
+	}
+	if _, still, _ := f.archive.GoldenCaseOfSession(id); !still {
+		t.Fatal("a dry run removed the case")
+	}
+	res, err := f.sessions.PurgeSessions([]string{id, "nobody"}, false)
+	if err != nil || res.Sessions != 1 {
+		t.Fatalf("purge = %+v %v", res, err)
+	}
+	if _, still, _ := f.archive.GoldenCaseOfSession(id); still {
+		t.Error("the case of the purged session is kept")
+	}
+	for _, table := range []string{"online_labels", "online_scores", "online_evals"} {
+		var n, rest int
+		f.archive.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE session_id = ?`, id).Scan(&n)
+		f.archive.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE session_id = ?`, other).Scan(&rest)
+		if n != 0 || rest != 1 {
+			t.Errorf("%s: %d rows of the purged session, %d of the other; want 0 and 1", table, n, rest)
+		}
+	}
+	if _, kept, _ := f.archive.GoldenCaseOfSession(other); !kept {
+		t.Error("the other session's case went too")
+	}
+}
+
+func TestAReplayKeepsTheLiveScoresTheSessionHad(t *testing.T) {
+	e, sessions, archive, _ := newTestEngine(t, anchorConfig)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	e.now = func() time.Time { return now }
+	ctx := context.Background()
+	sessions.Ingest(onlineSessionBody("0000000000010001", now.UnixMilli(), "rca", "why is a down", "an answer"))
+	e.process(ctx, "otlp-000000000001")
+	if _, err := e.LabelSession(adminInfo, "", mcptools.LabelInput{SessionID: "otlp-000000000001", Metric: rubricMetric, Verdict: online.VerdictAgree}); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, _ := archive.GoldenCaseOfSession("otlp-000000000001")
+	if !ok {
+		t.Fatal("no case")
+	}
+	turn := func(trace, text string, mark bool) {
+		now = now.Add(time.Hour)
+		body := onlineTurnBody("chat-1", trace, now.UnixMilli(), "rca", text, "an answer", false)
+		if mark {
+			root := body["resourceSpans"].([]any)[0].(map[string]any)["scopeSpans"].([]any)[0].(map[string]any)["spans"].([]any)[0].(map[string]any)
+			root["attributes"] = append(root["attributes"].([]any), map[string]any{"key": online.GoldenCaseAttr, "value": map[string]any{"stringValue": c.ID}})
+		}
+		sessions.Ingest(body)
+		e.process(ctx, "chat-1")
+	}
+	turn("dddddddddddd0001", "why is checkout down?", false)
+	first, _, _ := archive.OnlineEval("chat-1")
+	turn("dddddddddddd0002", "and the quote image?", true)
+	rec, _, _ := archive.OnlineEval("chat-1")
+	scores, _ := archive.OnlineScoresOf("chat-1")
+	if rec.Lane == laneGolden || len(scores) != 1 || rec.Invocations != 2 || rec.JudgeTokens <= first.JudgeTokens {
+		t.Errorf("record = %+v (was %+v), %d scores; want the live record kept, with both turns and the spend", rec, first, len(scores))
+	}
+	if replayed, _ := archive.GoldenScores("shop", "rca"); len(replayed) == 0 {
+		t.Error("the replay was not scored against the case")
+	}
+	if n, err := archive.GoldenReplaysSince("shop", 0); err != nil || n != 1 {
+		t.Errorf("replays counted for the cap = %d %v, want 1", n, err)
+	}
+	if n := e.status().Counts[countGoldenLive]; n != 1 {
+		t.Errorf("%s = %d, want 1", countGoldenLive, n)
+	}
+}
+
+func TestGoldenAnswersAreBoundedInSize(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	replay, set := maxGoldenReplayBytes, maxGoldenEvalSetBytes
+	t.Cleanup(func() { maxGoldenReplayBytes, maxGoldenEvalSetBytes = replay, set })
+	maxGoldenReplayBytes, maxGoldenEvalSetBytes = 2500, 2500
+	for i := 0; i < 5; i++ {
+		c := &online.GoldenCase{ID: fmt.Sprintf("c-%d", i), Tenant: "acme", Kind: "rca", SessionID: fmt.Sprintf("s-%d", i), Good: true, CreatedAt: f.now, UpdatedAt: f.now}
+		size := 1000
+		if i == 0 {
+			size = 5000 // over the bound by itself: still answered
+		}
+		c.Conversation = []adk.Invocation{{UserContent: adk.TextOnly("user", strings.Repeat("x", size))}}
+		if err := f.archive.UpsertGoldenCase(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pages []int
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		page, err := f.e.GoldenReplays(member("acme"), "", "", 500, offset, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, r := range page {
+			seen[r.ID] = true
+		}
+		pages, offset = append(pages, len(page)), offset+len(page)
+	}
+	if fmt.Sprint(pages) != "[1 2 2]" || len(seen) != 5 {
+		t.Errorf("pages = %v with %d cases, want [1 2 2] and all 5", pages, len(seen))
+	}
+	if got, err := f.archive.GoldenReferences("acme", "rca", 500, 2500); err != nil || len(got) != 1 {
+		t.Errorf("references = %d %v, want the first case only", len(got), err)
+	}
+	var off *OnlineEngine
+	if _, err := off.GoldenReplays(adminInfo, "", "", 0, 0, false); err == nil {
+		t.Error("an engine that is off answers cases")
+	}
 }

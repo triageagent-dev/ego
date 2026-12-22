@@ -615,8 +615,11 @@ func (b *REST) Findings(ctx context.Context, kind, state string, since time.Time
 	return out, nil
 }
 
-func (b *REST) GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error) {
+func (b *REST) GoldenCases(ctx context.Context, tenant, kind string, limit, offset int, withContext bool) ([]online.GoldenReplay, error) {
 	q := url.Values{"replay": {"1"}, "limit": {strconv.Itoa(limit)}}
+	if offset > 0 {
+		q.Set("offset", strconv.Itoa(offset))
+	}
 	if tenant != "" {
 		q.Set("tenant", tenant)
 	}

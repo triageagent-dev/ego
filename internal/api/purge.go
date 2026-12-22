@@ -170,7 +170,9 @@ func (s *SessionStore) forget(doomed map[string]bool) {
 // index row, ledger rows, context documents, online scores, online run results and labels. It is for a session that
 // was filed under the wrong tenant (a sender that sent with another tenant's token): the tenant keeps everything else.
 // A finding quoting one loses its diagnosis (see scrubFindings); alerts and runs are left, as they belong to a series,
-// not to one session. What a notification sink was already sent stays there. An id ego does not hold is not counted.
+// not to one session. What a notification sink was already sent stays there. Retention may have removed the session's
+// trace already: what outlives it (a golden case, labels, scores) goes all the same. An id ego holds nothing of is not
+// counted.
 // With dryRun it only counts. Archive first and memory second, under the locks of lockForPurge, as PurgeTenants does.
 func (s *SessionStore) PurgeSessions(ids []string, dryRun bool) (PurgeResult, error) {
 	want := map[string]bool{}
@@ -203,8 +205,22 @@ func (s *SessionStore) PurgeSessions(ids []string, dryRun bool) (PurgeResult, er
 	return res, nil
 }
 
+// sessionHeld says whether any row belongs to a session. The index row alone does not tell: retention removes it with
+// the trace, and the rest is kept longer. Results count only in the runs the engine makes: there the item is a session,
+// while an evaluation a person started names it by trace, and a trace id is not a session's.
+const sessionHeld = `SELECT EXISTS (SELECT 1 FROM session_index WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM golden_cases WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM golden_scores WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM online_evals WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM online_scores WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM online_labels WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM llm_calls WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM evidence_refs WHERE session_id = ?1)
+	OR EXISTS (SELECT 1 FROM run_results r JOIN runs u ON u.run_id = r.run_id
+		WHERE r.eval_set_item_id = ?1 AND json_extract(u.spec_json, '$.approach') IN ('online', 'golden'))`
+
 // purgeSessionRows deletes the rows of the wanted sessions in one transaction; doomed gains the wanted ids the
-// archive holds. With dryRun it counts and deletes nothing.
+// archive holds anything of. With dryRun it counts and deletes nothing.
 func (s *SQLiteStore) purgeSessionRows(want map[string]bool, doomed map[string]bool, dryRun bool) (PurgeResult, error) {
 	res := PurgeResult{DryRun: dryRun}
 	tx, err := s.db.Begin()
@@ -219,11 +235,11 @@ func (s *SQLiteStore) purgeSessionRows(want map[string]bool, doomed map[string]b
 		}
 	}
 	for id := range want {
-		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM session_index WHERE session_id = ?`, id).Scan(&n); err != nil {
+		var held bool
+		if err := tx.QueryRow(sessionHeld, id).Scan(&held); err != nil {
 			return res, err
 		}
-		if n > 0 {
+		if held {
 			doomed[id] = true
 		}
 	}
@@ -268,7 +284,8 @@ func (s *SQLiteStore) purgeSessionRows(want map[string]bool, doomed map[string]b
 			}
 		}
 	}
-	if res.Findings, err = scrubFindings(tx, doomed, dryRun, time.Now()); err != nil {
+	// Every wanted id: a finding can be the last thing that quotes a session.
+	if res.Findings, err = scrubFindings(tx, want, dryRun, time.Now()); err != nil {
 		return res, err
 	}
 	if dryRun {
