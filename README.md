@@ -352,7 +352,7 @@ their results are deleted after `--runs-retention` (default 90 days). Before a s
 `--clip-content` (on by default) cuts each long text to `--content-max-chars` (16384) and a model's instructions and
 tool definitions, which every model call repeats, to `--instructions-max-chars` (2048); a JSON text is cut inside and
 stays valid JSON (one still over four times the limit loses the middle of its longest array), and the cut text
-ends with a note of how much was kept. Traces of an eval-set run are kept whole; online scores read what was kept. The three flags that close a segment of a
+ends with a note of how much was kept. Traces of an eval-set run keep eight times as much; online scores read what was kept. The three flags that close a segment of a
 thread (`--segment-idle`, `--segment-max-spans`, `--segment-max-age`) are described under Ingesting traces.
 
 ## Online evaluation
@@ -525,8 +525,10 @@ enterprise's managed accounts, which cannot join the first: its callback is `<pu
 the sign-in page then shows one button per org. It needs `--default-role none`. Raw GitHub tokens (`--github-tokens`) stay limited to `--github-org`. `/api/health` is never gated.
 
 A desktop app signs in through the person's browser: it starts the sign-in with `?app_redirect=` set to an `http`
-address of its own machine (`localhost`, `127.0.0.1` or `::1`, with a port), and the sign-in ends there with the
-session, not in the browser. Any other address is refused.
+address of its own machine (`localhost`, `127.0.0.1` or `::1`, with a port). The person allows it on a page, and the
+sign-in ends there, not in the browser. Any other address is refused. With `app_challenge` set to the S256 challenge of
+a secret (PKCE), the app gets `?code=` and trades it once, within a minute, at `POST /auth/app/token`
+(`{"code", "verifier"}`) for `{"token"}`; without it the session itself comes as `?token=`.
 
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
 `--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as

@@ -502,6 +502,17 @@ func (s *SQLiteStore) OnlineStatePrefix(prefix string) (map[string]string, error
 	return out, rows.Err()
 }
 
+// pruneGoldenScores deletes the replay scores of old versions; the cases stay. A version goes whole and only from the
+// oldest end, so the order of the rest does not change (online.GoldenVersions: by first score), and the version before the
+// first one still in its time stays, or before the newest when none is: that is what the next one is compared with.
+const pruneGoldenScores = `WITH
+	v AS (SELECT tenant, kind, version, MIN(at_ms) AS first, MAX(at_ms) AS last FROM golden_scores GROUP BY tenant, kind, version),
+	kept AS (SELECT tenant, kind, COALESCE(MIN(CASE WHEN last >= ? THEN first END), MAX(first)) AS first FROM v GROUP BY tenant, kind),
+	base AS (SELECT v.tenant, v.kind, MAX(v.first) AS first FROM v JOIN kept ON kept.tenant = v.tenant AND kept.kind = v.kind
+		WHERE v.first < kept.first GROUP BY v.tenant, v.kind)
+	DELETE FROM golden_scores WHERE (tenant, kind, version) IN (
+		SELECT v.tenant, v.kind, v.version FROM v JOIN base ON base.tenant = v.tenant AND base.kind = v.kind WHERE v.first < base.first)`
+
 // PruneOnline deletes online rows older than cutoff; resolved alerts too.
 func (s *SQLiteStore) PruneOnline(cutoff time.Time) error {
 	ms := cutoff.UnixMilli()
@@ -512,6 +523,7 @@ func (s *SQLiteStore) PruneOnline(cutoff time.Time) error {
 		`DELETE FROM online_findings WHERE state IN ('resolved', 'stale') AND updated_ms < ?`,
 		`DELETE FROM online_corrections WHERE state != 'pending' AND created_ms < ?`,
 		`DELETE FROM online_labels WHERE created_ms < ?`,
+		pruneGoldenScores,
 	} {
 		if _, err := s.db.Exec(q, ms); err != nil {
 			return err

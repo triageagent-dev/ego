@@ -90,7 +90,10 @@ func (c *GitHubOAuthConfig) forSignIn(s GitHubSignIn) *GitHubOAuthConfig {
 
 // registerSignIns mounts the sign-in routes, which a person who is not signed in must reach.
 func registerSignIns(mux *http.ServeMux, cfg *GitHubOAuthConfig, roleStore *RoleStore) {
-	mux.HandleFunc("/auth/callback", authCallbackHandler(cfg, roleStore))
+	apps := newAppSignIns()
+	mux.HandleFunc(appAllowPath, apps.handleAllow(cfg))
+	mux.HandleFunc(appTokenPath, apps.handleToken)
+	mux.HandleFunc("/auth/callback", authCallbackHandler(cfg, roleStore, apps))
 	if len(cfg.more) == 0 {
 		mux.HandleFunc("/auth/login", keepAppRedirect(authLoginHandler(cfg)))
 		return
@@ -100,7 +103,7 @@ func registerSignIns(mux *http.ServeMux, cfg *GitHubOAuthConfig, roleStore *Role
 	for _, s := range cfg.more {
 		one := cfg.forSignIn(s)
 		mux.HandleFunc("/auth/login/"+s.Name, keepAppRedirect(authLoginHandler(one)))
-		mux.HandleFunc("/auth/callback/"+s.Name, authCallbackHandler(one, roleStore))
+		mux.HandleFunc("/auth/callback/"+s.Name, authCallbackHandler(one, roleStore, apps))
 		logx.Infof("one more GitHub sign-in: org=%q, callback=%q", one.Org, one.callbackURL())
 	}
 }

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAppRedirectTakesOnlyAnAddressOfThisMachine(t *testing.T) {
@@ -34,6 +37,13 @@ func TestAppRedirectTakesOnlyAnAddressOfThisMachine(t *testing.T) {
 
 // signInAt runs a whole sign-in against a fake GitHub and returns the callback's answer.
 func signInAt(t *testing.T, loginURL string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	end, _ := appSignInServer(t, loginURL, cookies...)
+	return end
+}
+
+// appSignInServer is signInAt that also returns the server, for what comes after the callback.
+func appSignInServer(t *testing.T, loginURL string, cookies ...*http.Cookie) (*httptest.ResponseRecorder, http.Handler) {
 	t.Helper()
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -85,7 +95,7 @@ func signInAt(t *testing.T, loginURL string, cookies ...*http.Cookie) *httptest.
 	}
 	end := httptest.NewRecorder()
 	mux.ServeHTTP(end, back)
-	return end
+	return end, mux
 }
 
 func sessionCookieOf(rec *httptest.ResponseRecorder) *http.Cookie {
@@ -97,21 +107,140 @@ func sessionCookieOf(rec *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
-func TestASignInAnAppStartedEndsAtTheAppAndNotInTheBrowser(t *testing.T) {
-	app := "http://localhost:49152/signin/abc"
-	end := signInAt(t, "/auth/login?app_redirect="+url.QueryEscape(app))
-	if end.Code != http.StatusFound {
-		t.Fatalf("the callback answered %d: %s", end.Code, end.Body.String())
+// answer posts the person's decision with the cookies the page set.
+func answer(h http.Handler, page *httptest.ResponseRecorder, decision string) *httptest.ResponseRecorder {
+	return answerForm(h, page, page, decision)
+}
+
+// answerForm posts the form of one page with the cookies of another.
+func answerForm(h http.Handler, form, page *httptest.ResponseRecorder, decision string) *httptest.ResponseRecorder {
+	_, mark, _ := strings.Cut(form.Body.String(), `name="page" value="`)
+	mark, _, _ = strings.Cut(mark, `"`)
+	req := httptest.NewRequest(http.MethodPost, appAllowPath, strings.NewReader(url.Values{"decision": {decision}, "page": {mark}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range page.Result().Cookies() {
+		if c.MaxAge >= 0 {
+			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
 	}
-	loc, err := url.Parse(end.Header().Get("Location"))
-	if err != nil || loc.Scheme+"://"+loc.Host+loc.Path != app {
-		t.Fatalf("the sign-in ended at %q, want the app at %q", end.Header().Get("Location"), app)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func trade(h http.Handler, code, verifier string) (int, string) {
+	b, _ := json.Marshal(map[string]string{"code": code, "verifier": verifier})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, appTokenPath, strings.NewReader(string(b))))
+	var out map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out["token"]
+}
+
+const testApp = "http://localhost:49152/signin/abc"
+
+func TestAnAppGetsACodeOnlyAfterThePersonAllowsIt(t *testing.T) {
+	verifier := strings.Repeat("v", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	start := "/auth/login?" + url.Values{"app_redirect": {testApp}, "app_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}.Encode()
+
+	page, h := appSignInServer(t, start)
+	if page.Code != http.StatusOK || page.Header().Get("Location") != "" || !strings.Contains(page.Body.String(), "octocat") ||
+		!strings.Contains(page.Header().Get("Content-Security-Policy"), "form-action 'self' http://localhost:49152") {
+		t.Fatalf("the callback answered %d to %q, want a page that asks", page.Code, page.Header().Get("Location"))
 	}
+	if sessionCookieOf(page) != nil {
+		t.Error("the browser got a session")
+	}
+	got := answer(h, page, "allow")
+	loc, err := url.Parse(got.Header().Get("Location"))
+	if err != nil || got.Code != http.StatusSeeOther || loc.Scheme+"://"+loc.Host+loc.Path != testApp || loc.Query().Get("token") != "" {
+		t.Fatalf("Allow ended at %q (%d), want a code at the app", got.Header().Get("Location"), got.Code)
+	}
+	if again := answer(h, page, "allow"); again.Code != http.StatusBadRequest {
+		t.Errorf("the page answered twice: %d", again.Code)
+	}
+	code := loc.Query().Get("code")
+	status, session := trade(h, code, verifier)
+	if who, ok := readSessionCookie(session, "session-secret"); status != http.StatusOK || !ok || who != "octocat" {
+		t.Fatalf("the trade gave %d and a session of (%q, %v)", status, who, ok)
+	}
+	if status, _ := trade(h, code, verifier); status != http.StatusBadRequest {
+		t.Errorf("a code was traded twice: %d", status)
+	}
+
+	// Another program that caught the code has no secret, and its try spends the code.
+	page, h = appSignInServer(t, start)
+	loc, _ = url.Parse(answer(h, page, "allow").Header().Get("Location"))
+	if status, _ := trade(h, loc.Query().Get("code"), strings.Repeat("x", 43)); status != http.StatusBadRequest {
+		t.Errorf("a wrong secret was taken: %d", status)
+	}
+	if status, _ := trade(h, loc.Query().Get("code"), verifier); status != http.StatusBadRequest {
+		t.Errorf("a code outlived a wrong try: %d", status)
+	}
+
+	// The page's own id is not a code.
+	page, h = appSignInServer(t, start)
+	for _, c := range page.Result().Cookies() {
+		if c.Name == appPendingCookie {
+			if status, _ := trade(h, c.Value, verifier); status != http.StatusBadRequest {
+				t.Errorf("the page's id was traded: %d", status)
+			}
+		}
+	}
+	// Deny sends nothing but the refusal.
+	if loc := answer(h, page, "deny").Header().Get("Location"); loc != testApp+"?error=access_denied" {
+		t.Errorf("Deny ended at %q", loc)
+	}
+}
+
+func TestAnAppWithoutAChallengeGetsItsSessionAfterAllow(t *testing.T) {
+	page, h := appSignInServer(t, "/auth/login?app_redirect="+url.QueryEscape(testApp))
+	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "token") {
+		t.Fatalf("the callback answered %d, want a page that asks", page.Code)
+	}
+	loc, _ := url.Parse(answer(h, page, "allow").Header().Get("Location"))
 	if who, ok := readSessionCookie(loc.Query().Get("token"), "session-secret"); !ok || who != "octocat" {
 		t.Errorf("the app got a session of (%q, %v)", who, ok)
 	}
-	if c := sessionCookieOf(end); c != nil {
-		t.Errorf("the browser got a session too: %+v", c)
+}
+
+func TestAPageAnswersOnlyItsOwnSignIn(t *testing.T) {
+	cfg := &GitHubOAuthConfig{SessionSecret: "s"}
+	a := newAppSignIns()
+	h := a.handleAllow(cfg)
+	ask := func(back string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.ask(rec, httptest.NewRequest(http.MethodGet, "/auth/callback", nil), back, "octocat", "session")
+		return rec
+	}
+	older, newer := ask(testApp), ask("http://localhost:49153/x")
+	if got := answerForm(h, older, newer, "allow"); got.Code != http.StatusBadRequest || got.Header().Get("Location") != "" || len(got.Result().Cookies()) != 0 {
+		t.Fatalf("the older page answered for the newer sign-in: %d %q", got.Code, got.Header().Get("Location"))
+	}
+	if got := answer(h, newer, "allow"); got.Code != http.StatusSeeOther || !strings.HasPrefix(got.Header().Get("Location"), "http://localhost:49153/x?") {
+		t.Errorf("the newer page no longer works: %d %q", got.Code, got.Header().Get("Location"))
+	}
+}
+
+func TestAnAppSignInEndsWithItsTime(t *testing.T) {
+	a := newAppSignIns()
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	key := a.put(appCodePrefix, appSignIn{session: "s"}, appCodeTTL)
+	now = now.Add(appCodeTTL)
+	if _, ok := a.take(appCodePrefix, key); ok {
+		t.Error("a code was taken after its time")
+	}
+	for i := 0; i < maxAppSignIns; i++ {
+		a.put(appCodePrefix, appSignIn{}, appCodeTTL)
+	}
+	if a.put(appCodePrefix, appSignIn{}, appCodeTTL) != "" {
+		t.Error("the waiting sign-ins are not bounded")
+	}
+	now = now.Add(appCodeTTL)
+	if a.put(appCodePrefix, appSignIn{}, appCodeTTL) == "" {
+		t.Error("sign-ins past their time still take the room")
 	}
 }
 

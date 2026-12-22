@@ -467,18 +467,27 @@ func (s *SQLiteStore) PruneSessions(cutoff, sampledCutoff time.Time) ([]string, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	var gone []string
 	for _, id := range ids {
+		// A session written again since it was picked is not old any more.
+		res, err := tx.Exec("DELETE FROM sessions WHERE session_id = ? AND updated_at < ?", id, at)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 0 {
+			continue
+		}
 		if _, err := tx.Exec("DELETE FROM session_index WHERE session_id = ?", id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?", id); err != nil {
-			return nil, err
-		}
+		gone = append(gone, id)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return ids, nil
+	return gone, nil
 }
 
 // nextSegmentID is the id of the segment after id, were id a segment of a thread (segmentID).

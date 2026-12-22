@@ -12,8 +12,8 @@ import (
 )
 
 // The golden set's tables (docs/golden.md). golden_cases holds the cases, one per session, with the conversation in
-// data so a case outlives its trace; golden_scores the scores of every replay. Neither is pruned with the online
-// rows: a case is kept until a person removes it or its (tenant, kind) is over golden.maxCases.
+// data so a case outlives its trace; golden_scores the scores of every replay. A case is kept until a person
+// removes it or its (tenant, kind) is over golden.maxCases; the scores of old versions are pruned with the online rows (PruneOnline).
 
 func ensureGoldenSchema(db *sql.DB) error {
 	for _, stmt := range []string{
