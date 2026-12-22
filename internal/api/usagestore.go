@@ -83,6 +83,10 @@ func ensureUsageSchema(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_kindless ON llm_calls(session_id) WHERE kind = ''`); err != nil {
 		return fmt.Errorf("creating llm_calls kind index: %w", err)
 	}
+	// A purge of a session looks its calls up by session.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id)`); err != nil {
+		return fmt.Errorf("creating llm_calls.session_id index: %w", err)
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_thread ON llm_calls(thread)`); err != nil {
 		return fmt.Errorf("creating llm_calls.thread index: %w", err)
 	}
