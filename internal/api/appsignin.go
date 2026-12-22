@@ -133,12 +133,19 @@ func keepAppRedirect(next http.HandlerFunc) http.HandlerFunc {
 			} else {
 				deleteCookie(w, appChallengeCookie)
 			}
-		} else if _, err := r.Cookie(appRedirectCookie); err == nil && r.URL.Path == "/auth/login" {
+		} else if _, err := r.Cookie(appRedirectCookie); err == nil && r.URL.Path == "/auth/login" && opensPage(r) {
 			deleteCookie(w, appRedirectCookie)
 			deleteCookie(w, appChallengeCookie)
 		}
 		next(w, r)
 	}
+}
+
+// opensPage reports whether the browser opens r as a page. What a page loads by itself, such as an icon, is sent here too when there
+// is no session, and that is not a new sign-in. A browser that does not say is taken to open it.
+func opensPage(r *http.Request) bool {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	return dest == "" || dest == "document"
 }
 
 // appRedirectOf returns where the app that started this sign-in listens, if an app started it.

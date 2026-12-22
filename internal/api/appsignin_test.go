@@ -256,6 +256,22 @@ func TestASignInTheBrowserStartedStaysInTheBrowser(t *testing.T) {
 	}
 }
 
+func TestWhatASignInPageLoadsKeepsTheAppsWayBack(t *testing.T) {
+	h := keepAppRedirect(func(http.ResponseWriter, *http.Request) {})
+	for dest, kept := range map[string]bool{"image": true, "empty": true, "document": false, "": false} {
+		req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+		req.AddCookie(&http.Cookie{Name: appRedirectCookie, Value: url.QueryEscape(testApp)})
+		if dest != "" {
+			req.Header.Set("Sec-Fetch-Dest", dest)
+		}
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if got := len(rec.Result().Cookies()) == 0; got != kept {
+			t.Errorf("Sec-Fetch-Dest %q: kept %v, want %v", dest, got, kept)
+		}
+	}
+}
+
 func TestASignInIsNotStartedForAnAddressElsewhere(t *testing.T) {
 	cfg := &GitHubOAuthConfig{ClientID: "id", ClientSecret: "secret", Org: "my-org", SessionSecret: "s", PublicURL: "https://example.com"}
 	mux := http.NewServeMux()
