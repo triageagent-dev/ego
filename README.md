@@ -526,9 +526,9 @@ the sign-in page then shows one button per org. It needs `--default-role none`. 
 
 A desktop app signs in through the person's browser: it starts the sign-in with `?app_redirect=` set to an `http`
 address of its own machine (`localhost`, `127.0.0.1` or `::1`, with a port). The person allows it on a page, and the
-sign-in ends there, not in the browser. Any other address is refused. With `app_challenge` set to the S256 challenge of
-a secret (PKCE), the app gets `?code=` and trades it once, within a minute, at `POST /auth/app/token`
-(`{"code", "verifier"}`) for `{"token"}`; without it the session itself comes as `?token=`.
+sign-in ends there, not in the browser. Any other address is refused. `app_challenge`, the S256 challenge of a
+secret (PKCE), is required: the app gets `?code=` and trades it once, within a minute, at `POST /auth/app/token`
+(`{"code", "verifier"}`) for `{"token"}`.
 
 The OTLP receivers do not use the login; they always require a bearer token. A sender presents either the shared
 `--otlp-token-file` (`EGO_OTLP_TOKEN_FILE`, at least 32 bytes) or the token of a sender an admin created, as

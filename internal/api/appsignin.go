@@ -20,8 +20,8 @@ import (
 // there, and not in the browser. Only an address of the machine the browser runs on is taken, so a link cannot send a session anywhere
 // else, and the person allows it on a page first, so a link cannot send one to whatever program listens there either.
 //
-// An app that sends app_challenge (the S256 challenge of a secret it keeps, as in PKCE) gets a code, used once, and trades it with the
-// secret at appTokenPath: the session is in no address. An app from before that gets the session itself.
+// The app sends app_challenge too (the S256 challenge of a secret it keeps, as in PKCE), gets a code, used once, and trades it with the
+// secret at appTokenPath: the session is in no address.
 
 const (
 	appRedirectParam   = "app_redirect"
@@ -125,16 +125,16 @@ func keepAppRedirect(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			challenge := r.URL.Query().Get(appChallengeParam)
-			if challenge != "" && !validChallenge(challenge) {
+			if challenge == "" {
+				http.Error(w, "this version of the app can no longer sign in: update the app and try again", http.StatusBadRequest)
+				return
+			}
+			if !validChallenge(challenge) {
 				http.Error(w, "app_challenge must be an S256 challenge", http.StatusBadRequest)
 				return
 			}
 			setCookie(w, appRedirectCookie, url.QueryEscape(target), stateTTL)
-			if challenge != "" {
-				setCookie(w, appChallengeCookie, challenge, stateTTL)
-			} else {
-				deleteCookie(w, appChallengeCookie)
-			}
+			setCookie(w, appChallengeCookie, challenge, stateTTL)
 		} else if _, err := r.Cookie(appRedirectCookie); err == nil && r.URL.Path == "/auth/login" && opensPage(r) {
 			deleteCookie(w, appRedirectCookie)
 			deleteCookie(w, appChallengeCookie)
@@ -171,14 +171,12 @@ func pageMark(page string) string {
 
 // ask shows the person where their sign-in goes; nothing goes there before they allow it.
 func (a *appSignIns) ask(w http.ResponseWriter, r *http.Request, back, username, session string) {
-	s := appSignIn{session: session, username: username, back: back}
-	if c, err := r.Cookie(appChallengeCookie); err == nil {
-		if !validChallenge(c.Value) {
-			http.Error(w, "the sign-in did not finish: start it again from the app", http.StatusBadRequest)
-			return
-		}
-		s.challenge = c.Value
+	c, err := r.Cookie(appChallengeCookie)
+	if err != nil || !validChallenge(c.Value) {
+		http.Error(w, "the sign-in did not finish: start it again from the app", http.StatusBadRequest)
+		return
 	}
+	s := appSignIn{session: session, username: username, back: back, challenge: c.Value}
 	deleteCookie(w, appRedirectCookie)
 	deleteCookie(w, appChallengeCookie)
 	page := a.put(appPagePrefix, s, stateTTL)
@@ -237,8 +235,6 @@ func (a *appSignIns) handleAllow(cfg *GitHubOAuthConfig) http.HandlerFunc {
 		switch {
 		case r.PostFormValue("decision") != "allow":
 			answer.Set("error", "access_denied")
-		case s.challenge == "":
-			answer.Set("token", s.session)
 		default:
 			code := a.put(appCodePrefix, s, appCodeTTL)
 			if code == "" {
