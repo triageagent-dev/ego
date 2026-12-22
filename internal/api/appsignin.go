@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/triageagent-dev/ego/internal/logx"
 )
 
 // A desktop app signs its person in through their browser, which holds their GitHub accounts and passkeys, and the app's own window
@@ -268,7 +270,12 @@ func (a *appSignIns) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, ok := a.take(appCodePrefix, in.Code)
-	if !ok || !pkceMatches(in.Verifier, s.challenge) {
+	matches := ok && pkceMatches(in.Verifier, s.challenge)
+	if ok && !matches {
+		// Only a real code gets here, so a caller that guesses cannot fill the log.
+		logx.Warnf("auth: an app sign-in was refused: its code came without the secret that belongs to it")
+	}
+	if !matches {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the code is not valid"})
 		return
 	}

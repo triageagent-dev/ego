@@ -40,6 +40,8 @@ func ensureGoldenSchema(db *sql.DB) error {
 			PRIMARY KEY (session_id, metric)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_golden_scores_series ON golden_scores(tenant, kind, at_ms)`,
+		// For pruneGoldenScores, which reads and deletes by version.
+		`CREATE INDEX IF NOT EXISTS idx_golden_scores_version ON golden_scores(tenant, kind, version, at_ms)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("creating golden set schema: %w", err)

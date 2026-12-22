@@ -893,3 +893,29 @@ func TestAnEvalSetTraceIsClippedToo(t *testing.T) {
 		t.Errorf("kept %d characters, and %d of an eval-set trace; want up to 100 and up to %d", plain, set, 100*evalSetClipFactor)
 	}
 }
+
+func TestPruningReplayScoresReadsAndDeletesByIndex(t *testing.T) {
+	f := newFindingsFixture(t, findingsConfig)
+	rows, err := f.archive.db.Query("EXPLAIN QUERY PLAN "+pruneGoldenScores, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	used := 0
+	for rows.Next() {
+		var id, parent, x int
+		var step string
+		if err := rows.Scan(&id, &parent, &x, &step); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(step, "golden_scores") {
+			if !strings.Contains(step, "idx_golden_scores_version") {
+				t.Errorf("not by the version index: %s", step)
+			}
+			used++
+		}
+	}
+	if used < 2 {
+		t.Errorf("the index was used %d times, want for the read and for the delete", used)
+	}
+}
