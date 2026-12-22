@@ -37,16 +37,18 @@ memory limit and the 90 days of online rows do not remove it.
   from the trace (same id): the conversation, the scores and the truth are of the longer session.
 - **How many.** A (tenant, kind) keeps the `golden.maxCases` (default 200) cases updated last. A session longer than
   1 MiB of conversation is not made a case.
-- A purge of a session or a tenant removes its cases; a merge of tenants moves them.
+- A purge of a session or a tenant removes its cases, also when retention removed the session's trace before; a merge
+  of tenants moves them.
 
 `GET /api/online/golden?tenant=&kind=&limit=` lists the cases without their conversations.
 
 ## 2. Replay
 
-`get_golden_cases` (`kind?`, `tenant?`, `limit?` default 20, `with_context?`; REST `GET /api/online/golden?replay=1`)
+`get_golden_cases` (`kind?`, `tenant?`, `limit?` default 20, `offset?`, `with_context?`; REST `GET /api/online/golden?replay=1`)
 hands the agent each case as inputs: the user's message of every turn and, with `with_context`, the documents the turn
 was given. The recorded answer is never returned. For a good case `reference_tools` names the tools the reference
-called, in order.
+called, in order. One answer carries about 8 MB of cases at most, so it may hold fewer than `limit`: go on with
+`offset` until none come back.
 
 The agent runs the turns through itself in a new session and puts the span attribute **`ego.golden_case`** =
 `case_id` on a span of it (the root span of the turn is the natural place), under the `service.version` it is testing.
@@ -61,6 +63,9 @@ When that session completes, ego:
   `golden`), and nothing to the live series: a replay is not sampled, takes nothing from the hourly rate or the daily
   cap of its kind, and is in no mean, alert or finding. It is held to the judge budget and the sender's share, and a
   tenant gets at most three replays a UTC day for each case it may keep (`golden_daily_cap` beyond).
+
+A session the live series scored before a span named the case (a slow turn ends its root span late) is scored as a
+replay all the same, and keeps the live scores it had (`golden_on_live_session`): the attribute never removes a score.
 
 A replay is scored once; a session that names a case and is not a replay of it is scored against it all the same, so
 the attribute is the agent's to set with care.
@@ -102,7 +107,7 @@ pass intervals, so a measurement no pass can refresh ages out. `labels.perMetric
 
 The good cases of each (tenant, kind) are also an eval set. Its id is `golden:` and the pair encoded (base64url of
 tenant, a zero byte, kind), since a tenant key holds a slash and the id travels in a URL path; its name reads
-`golden · <tenant> · <kind>`. At most the 500 cases updated last are in it. `GET /api/evalsets` lists them after the saved ones, `GET /api/evalsets/{id}` returns one, and `POST /api/evaluate` takes it as `eval_set_id`, so an
+`golden · <tenant> · <kind>`. At most the 500 cases updated last are in it, and no more than 32 MB of them. `GET /api/evalsets` lists them after the saved ones, `GET /api/evalsets/{id}` returns one, and `POST /api/evaluate` takes it as `eval_set_id`, so an
 interactive run over stored sessions can use it. An id of that shape cannot be saved. With several cases a trace is
 matched to the case whose first user message it shares (case and white space aside); a trace that matches none has no
 reference and the comparison metrics say so, where an earlier build compared it with the first case.

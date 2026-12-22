@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/triageagent-dev/ego/internal/logx"
 	"github.com/triageagent-dev/ego/internal/online"
 )
 
@@ -300,28 +301,53 @@ func (s *SQLiteStore) GoldenScores(tenant, kind string) ([]online.GoldenScore, e
 	return out, rows.Err()
 }
 
-// GoldenReplaysSince counts the replays of one tenant scored since sinceMs.
+// GoldenReplaysSince counts the replays of one tenant scored since sinceMs: by their records, and by their scores for a
+// session whose record is the live series'.
 func (s *SQLiteStore) GoldenReplaysSince(tenant string, sinceMs int64) (int, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM online_evals WHERE lane = 'golden' AND tenant = ? AND at_ms >= ?`, tenant, sinceMs).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM (
+		SELECT session_id FROM online_evals WHERE lane = 'golden' AND tenant = ?1 AND at_ms >= ?2
+		UNION SELECT session_id FROM golden_scores WHERE tenant = ?1 AND at_ms >= ?2)`, tenant, sinceMs).Scan(&n)
 	return n, err
 }
 
-// GoldenReferences returns the good cases of exactly one (tenant, kind) with their conversations, last updated first.
-func (s *SQLiteStore) GoldenReferences(tenant, kind string, limit int) ([]*online.GoldenCase, error) {
-	rows, err := s.db.Query(`SELECT `+goldenCaseColumns+` FROM golden_cases WHERE tenant = ? AND kind = ? AND good = 1
+// ExtendOnlineEval adds a later scoring's turns and spend to a session's record, leaving its scores as they are.
+func (s *SQLiteStore) ExtendOnlineEval(sessionID string, invocations int, spent online.Cost) error {
+	_, err := s.db.Exec(`UPDATE online_evals SET invocations = ?, judge_tokens = judge_tokens + ?, jev_calls = jev_calls + ?
+		WHERE session_id = ?`, invocations, spent.JudgeTokens, spent.JevCalls, sessionID)
+	return s.announce(topicQuality, err)
+}
+
+// GoldenReferences returns the good cases of exactly one (tenant, kind) with their conversations, last updated first:
+// at most limit of them, and no more than fit in maxBytes as stored (always the first).
+func (s *SQLiteStore) GoldenReferences(tenant, kind string, limit, maxBytes int) ([]*online.GoldenCase, error) {
+	rows, err := s.db.Query(`SELECT length(CAST(data AS BLOB)), `+goldenCaseColumns+` FROM golden_cases WHERE tenant = ? AND kind = ? AND good = 1
 		ORDER BY updated_ms DESC, case_id LIMIT ?`, tenant, kind, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*online.GoldenCase
+	size := 0
 	for rows.Next() {
-		c, err := scanGoldenCase(rows)
+		var n int
+		c, err := scanGoldenCase(sized{rows, &n})
 		if err != nil {
 			return nil, err
+		}
+		if size += n; size > maxBytes && len(out) > 0 {
+			logx.Warnf("golden: the eval set of %s/%s is cut to its %d cases updated last (%d MB)", tenant, kind, len(out), maxBytes>>20)
+			break
 		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
+
+// sized scans a row whose first column is the stored size of the case that follows.
+type sized struct {
+	row interface{ Scan(...any) error }
+	n   *int
+}
+
+func (s sized) Scan(dest ...any) error { return s.row.Scan(append([]any{s.n}, dest...)...) }

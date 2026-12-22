@@ -491,8 +491,8 @@ func (b *mcpBackend) DismissFindings(ctx context.Context, ids []string, reason s
 	return out, err
 }
 
-func (b *mcpBackend) GoldenCases(ctx context.Context, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error) {
-	return b.online.GoldenReplays(roleInfoOrOpen(ctx), tenant, kind, limit, withContext)
+func (b *mcpBackend) GoldenCases(ctx context.Context, tenant, kind string, limit, offset int, withContext bool) ([]online.GoldenReplay, error) {
+	return b.online.GoldenReplays(roleInfoOrOpen(ctx), tenant, kind, limit, offset, withContext)
 }
 
 func (b *mcpBackend) GoldenResults(ctx context.Context, tenant, kind, version string) (*mcptools.GoldenResults, error) {

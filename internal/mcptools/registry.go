@@ -425,7 +425,8 @@ func Tools(b Backend, o Options) []server.ServerTool {
 				"live scores. Read the outcome with get_golden_results."),
 			mcp.WithString("kind", mcp.Description("Only cases of this call kind.")),
 			mcp.WithString("tenant", mcp.Description("The tenant. Implied by a token limited to one tenant.")),
-			mcp.WithNumber("limit", mcp.DefaultNumber(20), mcp.Description("Most cases to return, last updated first (at most 500).")),
+			mcp.WithNumber("limit", mcp.DefaultNumber(20), mcp.Description("Most cases to return, last updated first (at most 500). An answer is also cut at about 8 MB, so it may hold fewer.")),
+			mcp.WithNumber("offset", mcp.Description("Skip this many cases. To read them all, add the number of cases you got and call again until none come back.")),
 			mcp.WithBoolean("with_context", mcp.Description("Include each turn's context documents. They can be large.")),
 		), Handler: getGoldenCasesHandler(b)},
 
@@ -1015,7 +1016,7 @@ func labelSessionHandler(b Backend) server.ToolHandlerFunc {
 
 func getGoldenCasesHandler(b Backend) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		out, err := b.GoldenCases(ctx, req.GetString("tenant", ""), req.GetString("kind", ""), req.GetInt("limit", 20), req.GetBool("with_context", false))
+		out, err := b.GoldenCases(ctx, req.GetString("tenant", ""), req.GetString("kind", ""), req.GetInt("limit", 20), req.GetInt("offset", 0), req.GetBool("with_context", false))
 		if err != nil {
 			return toolError(err)
 		}

@@ -30,6 +30,7 @@ const (
 	countGoldenUnknown  = "golden_unknown_case"
 	countGoldenOff      = "golden_disabled"
 	countGoldenCap      = "golden_daily_cap"
+	countGoldenLive     = "golden_on_live_session"
 )
 
 // goldenReplaysPerCase bounds a tenant's replays in a UTC day at this many per case it may keep: room for a few
@@ -39,6 +40,13 @@ const goldenReplaysPerCase = 3
 
 // maxGoldenListed bounds one listing of cases.
 const maxGoldenListed = 500
+
+// Bounds in bytes, since one case may hold online.MaxGoldenBytes: what one answer of get_golden_cases carries, and what
+// a golden set read as an eval set loads. Variables so a test can lower them.
+var (
+	maxGoldenReplayBytes  = 8 << 20
+	maxGoldenEvalSetBytes = 32 << 20
+)
 
 // goldenCaseOf is the golden case a session says it replays: the attribute on any of its spans.
 func goldenCaseOf(spans []*tracepkg.Span) string {
@@ -212,8 +220,9 @@ func goldenEvaluators(p online.Profile, c *online.GoldenCase) []evaluatorConfigD
 // processGolden scores the replay of a golden case: a session whose spans carry ego.golden_case. The case must be
 // of the sender's own tenant. The scores go to golden_scores and a "golden" run of the version, never to the live
 // series; the session's record in online_evals keeps it from being scored twice and carries the spend. It reports
-// whether the replay was scored, which is when its context documents are kept.
-func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID string, spans []*tracepkg.Span, invocations []adk.Invocation, caseID string) (scored bool) {
+// whether the replay was scored, which is when its context documents are kept. live says the live series scored the
+// session before: that record and its scores then stay, and only take on what the replay covered and spent.
+func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID string, spans []*tracepkg.Span, invocations []adk.Invocation, caseID string, live bool) (scored bool) {
 	if !e.conf().Golden.Enabled {
 		e.count(countGoldenOff)
 		return false
@@ -304,7 +313,12 @@ func (e *OnlineEngine) processGolden(ctx context.Context, mark uint64, sessionID
 		logx.Errorf("golden: storing the scores of %s: %v", sessionID, err)
 	}
 	runID := e.recordRun("golden", version, f, p, result, now, scoringMs)
-	if err := e.store.InsertOnlineEval(onlineEvalRow{
+	if live {
+		if err := e.store.ExtendOnlineEval(sessionID, covered, actual); err != nil {
+			logx.Errorf("golden: storing the record of %s: %v", sessionID, err)
+		}
+		e.count(countGoldenLive)
+	} else if err := e.store.InsertOnlineEval(onlineEvalRow{
 		SessionID: sessionID, TraceID: f.TraceID, AtMs: now.UnixMilli(), Tenant: f.Tenant, Kind: f.Kind, Service: f.Service,
 		Profile: p.Key(), Lane: laneGolden, Reasons: "golden:" + c.ID, JudgeTokens: actual.JudgeTokens, JevCalls: actual.JevCalls,
 		RunID: runID, Invocations: covered,
@@ -372,68 +386,81 @@ func (e *OnlineEngine) goldenReady(info RoleInfo) error {
 
 // GoldenCases lists the cases of the tenants info may see, last updated first, without their conversations.
 func (e *OnlineEngine) GoldenCases(info RoleInfo, tenant, kind string, limit int) ([]online.GoldenCase, error) {
-	rows, err := e.goldenRows(info, tenant, kind, limit, false)
+	out := []online.GoldenCase{}
+	err := e.eachGolden(info, tenant, kind, limit, 0, false, func(c *online.GoldenCase) (bool, error) {
+		out = append(out, *c)
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := []online.GoldenCase{}
-	for _, c := range rows {
-		out = append(out, *c)
 	}
 	return out, nil
 }
 
-// goldenRows reads the cases a role may see, last updated first. The role is applied to the ids before any case is
-// loaded, so a sender's agent gets its own cases however many other tenants keep, and only limit conversations are
-// read.
-func (e *OnlineEngine) goldenRows(info RoleInfo, tenant, kind string, limit int, whole bool) ([]*online.GoldenCase, error) {
+// eachGolden hands fn the cases a role may see, last updated first, past the first offset, until fn returns false. The
+// role is applied to the ids before any case is loaded, so a sender's agent gets its own cases however many other
+// tenants keep; one case is loaded at a time, with its conversation when whole, so what fn does not keep is not held.
+func (e *OnlineEngine) eachGolden(info RoleInfo, tenant, kind string, limit, offset int, whole bool,
+	fn func(*online.GoldenCase) (more bool, err error)) error {
 	if err := e.goldenReady(info); err != nil {
-		return nil, err
+		return err
 	}
 	tenant, named, err := goldenTenant(info, tenant)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if limit <= 0 || limit > maxGoldenListed {
 		limit = maxGoldenListed
 	}
 	keys, err := e.store.GoldenCaseKeys(tenant, named, strings.TrimSpace(kind))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	keys = filterByTenant(keys, info, func(k goldenKey) string { return k.Tenant })
+	keys = keys[min(max(offset, 0), len(keys)):]
 	if len(keys) > limit {
 		keys = keys[:limit]
 	}
-	rows := make([]*online.GoldenCase, 0, len(keys))
+	get := e.store.GoldenCaseLight
+	if whole {
+		get = e.store.GoldenCase
+	}
 	for _, k := range keys {
-		get := e.store.GoldenCaseLight
-		if whole {
-			get = e.store.GoldenCase
-		}
 		c, ok, err := get(k.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if ok {
-			rows = append(rows, c)
+		if !ok {
+			continue
+		}
+		if more, err := fn(c); err != nil || !more {
+			return err
 		}
 	}
-	return rows, nil
+	return nil
 }
 
-// GoldenReplays answers get_golden_cases: the cases as an agent replays them, the inputs without the answers.
-func (e *OnlineEngine) GoldenReplays(info RoleInfo, tenant, kind string, limit int, withContext bool) ([]online.GoldenReplay, error) {
+// GoldenReplays answers get_golden_cases: the cases as an agent replays them, the inputs without the answers. It stops
+// before maxGoldenReplayBytes, but never before the first case, so a caller that goes on with offset reaches them all.
+func (e *OnlineEngine) GoldenReplays(info RoleInfo, tenant, kind string, limit, offset int, withContext bool) ([]online.GoldenReplay, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := e.goldenRows(info, tenant, kind, limit, true)
+	out, size := []online.GoldenReplay{}, 0
+	err := e.eachGolden(info, tenant, kind, limit, offset, true, func(c *online.GoldenCase) (bool, error) {
+		r := c.Replay(withContext)
+		b, err := json.Marshal(r)
+		if err != nil {
+			return false, err
+		}
+		if size += len(b); size > maxGoldenReplayBytes && len(out) > 0 {
+			return false, nil
+		}
+		out = append(out, r)
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	out := []online.GoldenReplay{}
-	for _, c := range rows {
-		out = append(out, c.Replay(withContext))
 	}
 	return out, nil
 }
@@ -624,7 +651,7 @@ func (s *SQLiteStore) goldenEvalSet(id string) (adk.EvalSet, bool, error) {
 		return adk.EvalSet{}, false, nil
 	}
 	// Exactly this tenant: the empty tenant is one (sessions sent with no label), not "every tenant".
-	cases, err := s.GoldenReferences(tenant, kind, maxGoldenListed)
+	cases, err := s.GoldenReferences(tenant, kind, maxGoldenListed, maxGoldenEvalSetBytes)
 	if err != nil {
 		return adk.EvalSet{}, false, err
 	}
