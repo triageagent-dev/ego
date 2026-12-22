@@ -650,6 +650,8 @@ const (
 	// DefaultInstructionsMaxChars is the most characters kept of a model's instructions and tool definitions, which
 	// every model call of a session repeats.
 	DefaultInstructionsMaxChars = 2048
+	// evalSetClipFactor is how much more text a trace of an eval-set run keeps.
+	evalSetClipFactor = 8
 )
 
 // SessionLimits bounds the session store: how many completed sessions stay
@@ -1503,12 +1505,15 @@ func (s *SessionStore) IngestBound(sender, tenant string, body map[string]any) i
 		p.evalSetID, _ = p.resourceAttrs[evalSetIDAttr].(string)
 		p.thread, _ = p.resourceAttrs[threadAttr].(string)
 		p.traces = otlp.ParseExportRequestWithBudget(map[string]any{"resourceSpans": []any{rs}}, budget)
-		// A trace of an eval-set run is compared with its references, so it is kept whole.
-		if p.evalSetID == "" {
-			for _, tr := range p.traces {
-				for _, sp := range tr.AllSpans {
-					otlp.ClipContent(sp, s.contentLimits, clipBudget)
-				}
+		// A trace of an eval-set run is compared with its references, so more of it is kept. Not all: the attribute is
+		// the sender's to set.
+		limits := s.contentLimits
+		if p.evalSetID != "" {
+			limits.Text, limits.Instructions = limits.Text*evalSetClipFactor, limits.Instructions*evalSetClipFactor
+		}
+		for _, tr := range p.traces {
+			for _, sp := range tr.AllSpans {
+				otlp.ClipContent(sp, limits, clipBudget)
 			}
 		}
 		if sender != "" && tenant != "" {

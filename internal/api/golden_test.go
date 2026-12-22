@@ -821,3 +821,75 @@ func TestGoldenAnswersAreBoundedInSize(t *testing.T) {
 		t.Error("an engine that is off answers cases")
 	}
 }
+
+func TestOldReplayVersionsGoWholeAndTheBaselineStays(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, c := range map[string]struct {
+		ages map[string][]int // version to the ages of its replays in days
+		want string
+	}{
+		"the one before the first in its time stays": {map[string][]int{"v1": {400}, "v2": {300}, "v3": {200}, "v4": {10}}, "v3 v4"},
+		"nothing in its time":                        {map[string][]int{"v1": {400}, "v2": {300}, "v3": {200}}, "v2 v3"},
+		"a version replayed again keeps its place":   {map[string][]int{"v0": {500}, "v1": {100, 20}, "v2": {60}}, "v0 v1 v2"},
+		"an old one between newer ones stays":        {map[string][]int{"v0": {600}, "v1": {500}, "v2": {400, 5}, "v3": {200}, "v4": {1}}, "v1 v2 v3 v4"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFindingsFixture(t, findingsConfig)
+			if err := f.archive.UpsertGoldenCase(&online.GoldenCase{ID: "c-1", Tenant: "acme", Kind: "rca", SessionID: "s-1", CreatedAt: f.now.AddDate(-2, 0, 0), UpdatedAt: f.now.AddDate(-2, 0, 0)}); err != nil {
+				t.Fatal(err)
+			}
+			rows := 0
+			for version, ages := range c.ages {
+				for _, age := range ages {
+					rows++
+					score := online.GoldenScore{CaseID: "c-1", SessionID: fmt.Sprintf("%s-%d", version, age), Version: version, Metric: "m", Score: 1, At: f.now.Add(-time.Duration(age) * day)}
+					if err := f.archive.InsertGoldenScores("acme", "rca", []online.GoldenScore{score}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// Another kind has its own versions.
+			if err := f.archive.InsertGoldenScores("acme", "chat", []online.GoldenScore{{CaseID: "c-2", SessionID: "other", Version: "v0", Metric: "m", At: f.now.Add(-900 * day)}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.archive.PruneOnline(f.now.Add(-onlineRetention)); err != nil {
+				t.Fatal(err)
+			}
+			left, _ := f.archive.GoldenScores("acme", "rca")
+			if got := strings.Join(online.GoldenVersions(left), " "); got != c.want {
+				t.Errorf("versions left = %q, want %q", got, c.want)
+			}
+			if name == "a version replayed again keeps its place" && len(left) != rows {
+				t.Errorf("%d of %d scores left: a version went in part", len(left), rows)
+			}
+			if chat, _ := f.archive.GoldenScores("acme", "chat"); len(chat) != 1 {
+				t.Error("another kind's only version went")
+			}
+			if _, ok, _ := f.archive.GoldenCase("c-1"); !ok {
+				t.Error("the case went with its scores")
+			}
+		})
+	}
+}
+
+func TestAnEvalSetTraceIsClippedToo(t *testing.T) {
+	store := NewSessionStore(nil)
+	store.contentLimits.Text = 100
+	kept := func(trace string, evalSet bool) int {
+		body := onlineSessionBody(trace, time.Now().UnixMilli(), "rca", strings.Repeat("x", 5000), "ok")
+		if evalSet {
+			res := body["resourceSpans"].([]any)[0].(map[string]any)["resource"].(map[string]any)
+			res["attributes"] = append(res["attributes"].([]any), map[string]any{"key": evalSetIDAttr, "value": map[string]any{"stringValue": "set"}})
+		}
+		store.Ingest(body)
+		tr, ok := store.Trace("otlp-" + trace[:12])
+		if !ok {
+			t.Fatal("no session")
+		}
+		return strings.Count(tr.AllSpans[0].TagString("input.value"), "x")
+	}
+	plain, set := kept("aaaaaaaaaaaa0001", false), kept("bbbbbbbbbbbb0001", true)
+	if plain == 0 || plain > 100 || set <= plain || set > 100*evalSetClipFactor {
+		t.Errorf("kept %d characters, and %d of an eval-set trace; want up to 100 and up to %d", plain, set, 100*evalSetClipFactor)
+	}
+}

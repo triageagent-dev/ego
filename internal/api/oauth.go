@@ -199,7 +199,7 @@ func authLoginHandler(cfg *GitHubOAuthConfig) http.HandlerFunc {
 // non-nil (RBAC configured - see server.go's Serve), also has this user's GitHub team memberships resolved and
 // cached here - the only point this service ever holds their own GitHub access token, needed to let a
 // team-based RoleBinding apply to their browser session at all (see roles.go's teamCacheTTL doc comment).
-func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.HandlerFunc {
+func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore, apps *appSignIns) http.HandlerFunc {
 	client := &http.Client{Timeout: 10 * time.Second}
 	return func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
@@ -269,11 +269,9 @@ func authCallbackHandler(cfg *GitHubOAuthConfig, roleStore *RoleStore) http.Hand
 		cfg.auditf("auth: GitHub OAuth: %s authenticated (member of %s)", username, cfg.Org)
 		session := mintSessionCookie(username, cfg.SessionSecret)
 		deleteCookie(w, stateCookieName)
-		// A sign-in an app started ends at the app, which keeps the session; the browser gets none.
+		// A sign-in an app started ends at the app, once the person allows it; the browser gets no session.
 		if back, ok := appRedirectOf(r); ok {
-			deleteCookie(w, appRedirectCookie)
-			cfg.auditf("auth: GitHub OAuth: the session of %s goes to an app on their machine", username)
-			http.Redirect(w, r, back+"?"+url.Values{"token": {session}}.Encode(), http.StatusFound)
+			apps.ask(w, r, back, username, session)
 			return
 		}
 		setCookie(w, sessionCookieName, session, sessionTTL)

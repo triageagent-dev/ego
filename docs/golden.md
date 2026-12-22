@@ -19,7 +19,8 @@ ego still never runs an agent. The agent replays; ego keeps the cases, scores th
 A case is one session kept whole: its conversation (the newest 20 turns, with the context documents of each), the
 scores a person stands behind (`truth`), every online score it had (`scores`), and the `service.version`, model and
 profile that produced it. It is stored in `golden_cases` and does not depend on the trace: session retention, the
-memory limit and the 90 days of online rows do not remove it.
+memory limit and the 90 days of online rows do not remove it. The replay scores of a version go after those
+90 days, all together, and only once two later versions were replayed.
 
 - **A label makes a case.** `label_session` (or the thumbs on a session card) on an online-scored session creates its
   case, or folds into the one it already is: an agreement or a given score sets the metric's truth, a disagreement
