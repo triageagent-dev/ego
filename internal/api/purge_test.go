@@ -344,3 +344,33 @@ func TestPurgeSessionsEndpointIsAdminOnlyAndNeedsIDs(t *testing.T) {
 		t.Errorf("an admin got %d, want 200", code)
 	}
 }
+
+// The lookup runs for every id of a purge with the archive held, so no part of it may read a whole table.
+func TestPurgeLooksASessionUpByIndex(t *testing.T) {
+	archive, err := NewSQLiteStore(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for _, q := range []string{sessionHeld,
+		`SELECT COUNT(*) FROM llm_calls WHERE session_id = ?1`,
+		`DELETE FROM llm_calls WHERE session_id = ?1`,
+		`DELETE FROM run_results WHERE eval_set_item_id = ?1`,
+	} {
+		rows, err := archive.db.Query(`EXPLAIN QUERY PLAN `+q, "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(step, "SCAN") && step != "SCAN CONSTANT ROW" {
+				t.Errorf("%q reads a whole table: %s", q, step)
+			}
+		}
+		rows.Close()
+	}
+}

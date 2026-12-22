@@ -56,6 +56,10 @@ func ensureRunsSchema(db *sql.DB) error {
 	)`); err != nil {
 		return fmt.Errorf("creating run_results table: %w", err)
 	}
+	// A purge of a session looks its results up by item.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_run_results_item ON run_results(eval_set_item_id)`); err != nil {
+		return fmt.Errorf("creating run_results.eval_set_item_id index: %w", err)
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_run_results_run_id ON run_results(run_id)`); err != nil {
 		return fmt.Errorf("creating run_results.run_id index: %w", err)
 	}
