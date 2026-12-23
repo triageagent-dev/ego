@@ -339,6 +339,9 @@ func Serve(addr, otlpAddr, otlpGRPCAddr, healthAddr, sessionDBPath, sessionSecre
 	topMux.HandleFunc("/auth/me", authMeHandler(sessionSecret, ghTokens, revoked, roleStore, roleOrg))
 	if githubOAuth != nil {
 		registerSignIns(topMux, githubOAuth, roleStore)
+		// The sign-in pages show the icon before there is a session, and a browser asks for the .ico by itself.
+		topMux.Handle("/favicon.svg", mux)
+		topMux.Handle("/favicon.ico", mux)
 		topMux.HandleFunc("/auth/logout", authLogoutHandler(sessionSecret, revoked))
 		topMux.HandleFunc("/auth/signed-out", signedOutHandler)
 		logx.Infof("independent GitHub OAuth enabled for %s: org=%q, callback=%q", addr, githubOAuth.Org, githubOAuth.callbackURL())

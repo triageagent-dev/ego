@@ -194,14 +194,19 @@ func TestAnAppGetsACodeOnlyAfterThePersonAllowsIt(t *testing.T) {
 	}
 }
 
-func TestAnAppWithoutAChallengeGetsItsSessionAfterAllow(t *testing.T) {
-	page, h := appSignInServer(t, "/auth/login?app_redirect="+url.QueryEscape(testApp))
-	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "token") {
-		t.Fatalf("the callback answered %d, want a page that asks", page.Code)
+func TestAnAppWithoutAChallengeIsToldToUpdate(t *testing.T) {
+	mux := http.NewServeMux()
+	registerSignIns(mux, &GitHubOAuthConfig{ClientID: "id", ClientSecret: "secret", Org: "my-org", SessionSecret: "s", PublicURL: "https://example.com"}, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth/login?app_redirect="+url.QueryEscape(testApp), nil))
+	if rec.Code != http.StatusBadRequest || len(rec.Result().Cookies()) != 0 || !strings.Contains(rec.Body.String(), "update the app") {
+		t.Errorf("got %d %q", rec.Code, rec.Body.String())
 	}
-	loc, _ := url.Parse(answer(h, page, "allow").Header().Get("Location"))
-	if who, ok := readSessionCookie(loc.Query().Get("token"), "session-secret"); !ok || who != "octocat" {
-		t.Errorf("the app got a session of (%q, %v)", who, ok)
+	// A challenge lost on the way ends the sign-in: the session goes nowhere.
+	page := httptest.NewRecorder()
+	newAppSignIns().ask(page, httptest.NewRequest(http.MethodGet, "/auth/callback", nil), testApp, "octocat", "the-session")
+	if page.Code != http.StatusBadRequest || strings.Contains(page.Body.String(), "the-session") {
+		t.Errorf("without its challenge: %d", page.Code)
 	}
 }
 
@@ -211,7 +216,9 @@ func TestAPageAnswersOnlyItsOwnSignIn(t *testing.T) {
 	h := a.handleAllow(cfg)
 	ask := func(back string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		a.ask(rec, httptest.NewRequest(http.MethodGet, "/auth/callback", nil), back, "octocat", "session")
+		req := httptest.NewRequest(http.MethodGet, "/auth/callback", nil)
+		req.AddCookie(&http.Cookie{Name: appChallengeCookie, Value: strings.Repeat("A", 43)})
+		a.ask(rec, req, back, "octocat", "session")
 		return rec
 	}
 	older, newer := ask(testApp), ask("http://localhost:49153/x")
@@ -256,6 +263,22 @@ func TestASignInTheBrowserStartedStaysInTheBrowser(t *testing.T) {
 	}
 }
 
+func TestWhatASignInPageLoadsKeepsTheAppsWayBack(t *testing.T) {
+	h := keepAppRedirect(func(http.ResponseWriter, *http.Request) {})
+	for dest, kept := range map[string]bool{"image": true, "empty": true, "document": false, "": false} {
+		req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+		req.AddCookie(&http.Cookie{Name: appRedirectCookie, Value: url.QueryEscape(testApp)})
+		if dest != "" {
+			req.Header.Set("Sec-Fetch-Dest", dest)
+		}
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if got := len(rec.Result().Cookies()) == 0; got != kept {
+			t.Errorf("Sec-Fetch-Dest %q: kept %v, want %v", dest, got, kept)
+		}
+	}
+}
+
 func TestASignInIsNotStartedForAnAddressElsewhere(t *testing.T) {
 	cfg := &GitHubOAuthConfig{ClientID: "id", ClientSecret: "secret", Org: "my-org", SessionSecret: "s", PublicURL: "https://example.com"}
 	mux := http.NewServeMux()
@@ -274,7 +297,7 @@ func TestAnAppSignInThroughTheChoicePageKeepsItsWayBack(t *testing.T) {
 	registerSignIns(mux, cfg, nil)
 	app := "http://localhost:49152/signin/abc"
 	page := httptest.NewRecorder()
-	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/auth/login?app_redirect="+url.QueryEscape(app), nil))
+	mux.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/auth/login?app_challenge="+strings.Repeat("A", 43)+"&app_redirect="+url.QueryEscape(app), nil))
 	if page.Code != http.StatusOK {
 		t.Fatalf("the choice page answered %d", page.Code)
 	}
