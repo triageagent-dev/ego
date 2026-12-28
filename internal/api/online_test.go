@@ -192,6 +192,52 @@ const testOnlineConfig = `{
 	]}]
 }`
 
+// At 11:00 UTC the same instant can fall on yesterday, today or tomorrow locally.
+// All three restarts must count the session at UTC midnight and exclude the one just before it.
+func TestOnlineEngine_RestoresUTCDay(t *testing.T) {
+	fixture, sessions, archive, _ := newTestEngine(t, testOnlineConfig)
+	midnight := time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []onlineEvalRow{
+		{SessionID: "old", Tenant: "a/shop", Kind: "rca", Lane: "base", AtMs: midnight.UnixMilli() - 1, JevCalls: 2, JudgeTokens: 50000},
+		{SessionID: "new", Tenant: "b/shop", Kind: "rca", Lane: "base", AtMs: midnight.UnixMilli(), JevCalls: 1, JudgeTokens: 50000},
+	} {
+		if err := archive.InsertOnlineEval(row, "v1", "m", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, loc := range []*time.Location{time.UTC, time.FixedZone("west", -12*3600), time.FixedZone("east", 14*3600)} {
+		t.Run(loc.String(), func(t *testing.T) {
+			now := midnight.Add(11 * time.Hour).In(loc)
+			e := NewOnlineEngine(fixture.conf(), archive, sessions, "tenant.id")
+			e.now = func() time.Time { return now }
+			stop := make(chan struct{})
+			defer close(stop)
+			e.Start(stop)
+
+			if got := e.budget.Status(now).Spent; got.JevCalls != 1 || got.JudgeTokens != 50000 {
+				t.Errorf("restored %+v, want 1 Jev call and 50000 judge tokens", got)
+			}
+			// Both senders were active this week, but only b spent its half today.
+			p := e.conf().Profiles[0]
+			for _, sender := range []string{"a", "b"} {
+				want := sender == "a"
+				r, ok := e.budget.Reserve(p, sender, false, 0, now)
+				if ok {
+					e.budget.Settle(p, sender, false, r, nil, now)
+				}
+				if ok != want {
+					t.Errorf("sender %s: reserved = %v, want %v", sender, ok, want)
+				}
+				f := online.Features{Tenant: sender + "/shop", Kind: "rca"}
+				if d := e.sampler.DecideCapped(f, 100, 1, now); d.Sample != want || (!want && d.Skip != online.SkipDaily) {
+					t.Errorf("sender %s: decision = %+v, want sample = %v", sender, d, want)
+				}
+			}
+		})
+	}
+}
+
 func TestOnlineEngine_ScoresStoresAndRecordsRun(t *testing.T) {
 	e, sessions, archive, fake := newTestEngine(t, testOnlineConfig)
 	now := time.Date(2026, 10, 4, 12, 30, 0, 0, time.UTC)
