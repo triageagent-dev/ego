@@ -158,7 +158,7 @@ func (e *OnlineEngine) count(key string) {
 func (e *OnlineEngine) Start(stop <-chan struct{}) {
 	e.loadJobs()
 	now := e.now()
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	day := now.UTC().Truncate(24 * time.Hour)
 	if spent, err := e.store.OnlineSpentSince(day.UnixMilli()); err != nil {
 		logx.Warnf("online: restoring today's spend: %v", err)
 	} else {
