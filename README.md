@@ -248,6 +248,9 @@ What can be left out, and what ego does then:
 
 - **Agent (call kind):** `gen_ai.agent.name`, else the name of the trace's root span. Online scoring profiles match
   on it, so name it.
+- **Two reports of one session:** when an agent and the program that calls it both send the tokens of the same session
+  id (`ego.thread`, `ego.session_name` or `gen_ai.conversation.id`), usage counts them once: a call that lies within a
+  longer one of another service, with no more tokens than it, is part of it. When only one report comes, it counts.
 - **Session:** `ego.session_name`, then `gen_ai.conversation.id`, then a synthetic name. An agent that sets none of
   them still shows up, but traces of one conversation may not group.
 - **Tenant:** the attribute `ego.tenant` on the span or the resource (`--usage-tenant-attr` changes the name), else

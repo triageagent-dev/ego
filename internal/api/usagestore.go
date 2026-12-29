@@ -43,6 +43,15 @@ type usageRow struct {
 	CacheReadTokens  int64
 	CacheWriteTokens int64
 	IsError          bool
+	// SenderSession is the session id as the sender wrote it (senderSession), before ego puts the sender and the tenant
+	// in front of it: two programs that report one session both name it so.
+	SenderSession string
+}
+
+// senderSession is the id the sender gives the session of a span, "" when it gives none. ego.trace_thread is not one: it
+// is where the sender wants the trace listed.
+func senderSession(span *tracepkg.Span) string {
+	return cmp.Or(span.TagString(threadAttr), span.TagString(sessionNameAttr), span.TagString(genAIConversationID))
 }
 
 func ensureUsageSchema(db *sql.DB) error {
@@ -93,6 +102,24 @@ func ensureUsageSchema(db *sql.DB) error {
 	if _, err := db.Exec(`UPDATE llm_calls SET thread = session_id WHERE thread = ''`); err != nil {
 		return fmt.Errorf("filling llm_calls.thread: %w", err)
 	}
+	// Two programs may report the same usage of one session (countOnce): counted_in names the call that holds this one.
+	for _, c := range []string{"sender_session", "counted_in"} {
+		if err := addColumn(db, "llm_calls", c, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	for _, q := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_llm_calls_sender_session ON llm_calls(sender_session, start_ms) WHERE sender_session != ''`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_calls_counted_in ON llm_calls(counted_in) WHERE counted_in != ''`,
+		// Whatever removes the call that held others (a purge, a nested span that came late), they count again.
+		`CREATE TRIGGER IF NOT EXISTS llm_calls_count_again AFTER DELETE ON llm_calls BEGIN
+			UPDATE llm_calls SET counted_in = '' WHERE counted_in = OLD.span_id AND counted_in != '';
+		END`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return fmt.Errorf("preparing llm_calls to count a session once: %w", err)
+		}
+	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_llm_calls_start ON llm_calls(start_ms)`); err != nil {
 		return fmt.Errorf("creating llm_calls.start_ms index: %w", err)
 	}
@@ -139,6 +166,7 @@ func usageRowFromSpan(span *tracepkg.Span, sessionID, tenantAttr, sender, fallba
 		CacheReadTokens:  clampTokens(tagInt(span, "gen_ai.usage.cache_read.input_tokens")),
 		CacheWriteTokens: cacheWriteTokens(span),
 		IsError:          span.TagString("otel.status_code") == "ERROR",
+		SenderSession:    senderSession(span),
 	}, true
 }
 
@@ -263,8 +291,8 @@ func (s *SQLiteStore) InsertUsage(rows []usageRow) error {
 	defer holdTimer("InsertUsage")()
 	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO llm_calls
 		(span_id, trace_id, session_id, start_ms, duration_ms, service, tenant, kind, model, name, input_tokens, output_tokens, is_error, thread,
-			cache_read_tokens, cache_write_tokens)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			cache_read_tokens, cache_write_tokens, sender_session)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -272,12 +300,55 @@ func (s *SQLiteStore) InsertUsage(rows []usageRow) error {
 	defer stmt.Close()
 	for _, r := range rows {
 		if _, err := stmt.Exec(r.SpanID, r.TraceID, r.SessionID, r.StartMs, r.DurationMs, r.Service, r.Tenant,
-			r.Kind, r.Model, r.Name, r.InputTokens, r.OutputTokens, r.IsError, cmp.Or(r.Thread, r.SessionID), r.CacheReadTokens, r.CacheWriteTokens); err != nil {
+			r.Kind, r.Model, r.Name, r.InputTokens, r.OutputTokens, r.IsError, cmp.Or(r.Thread, r.SessionID), r.CacheReadTokens, r.CacheWriteTokens, r.SenderSession); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	for _, r := range rows {
+		if err := countOnce(tx, r); err != nil {
 			tx.Rollback()
 			return err
 		}
 	}
 	return s.announce(topicUsage, tx.Commit())
+}
+
+const (
+	// usageClockSlack is how far, in ms, the clocks of two programs that report the same call may be apart.
+	usageClockSlack = 1000
+	// maxHoldingCall bounds how long a call that holds others may take, and so how far back it is looked for.
+	maxHoldingCall = int64(time.Hour / time.Millisecond)
+)
+
+// countOnce keeps the tokens of a session that two programs report from being added up: an agent reports each of its model calls, and
+// the program that asked it reports the whole request with the same tokens. Both name the session by the same id. A call that lies
+// within a longer one of the same session, from another service and with at least its tokens, is part of it: it stays in the ledger
+// with counted_in set, and the usage is the longer call's. The reports come in any order, and when only one comes, it counts.
+func countOnce(tx *sql.Tx, r usageRow) error {
+	if r.SenderSession == "" {
+		return nil
+	}
+	// The longest call that holds this one.
+	if _, err := tx.Exec(`UPDATE llm_calls SET counted_in = COALESCE((SELECT o.span_id FROM llm_calls o
+			WHERE o.sender_session = ?2 AND o.sender_session != '' AND o.start_ms BETWEEN ?3 - ?6 AND ?3 + ?5
+				AND o.service != ?7 AND o.duration_ms > ?4 AND o.duration_ms <= ?6
+				AND o.start_ms + o.duration_ms + ?5 >= ?3 + ?4 AND o.input_tokens + o.output_tokens >= ?8
+			ORDER BY o.duration_ms DESC LIMIT 1), '')
+		WHERE span_id = ?1 AND counted_in = ''`,
+		r.SpanID, r.SenderSession, r.StartMs, r.DurationMs, usageClockSlack, maxHoldingCall, r.Service, r.InputTokens+r.OutputTokens); err != nil {
+		return err
+	}
+	if r.DurationMs > maxHoldingCall {
+		return nil
+	}
+	// The calls this one holds.
+	_, err := tx.Exec(`UPDATE llm_calls SET counted_in = ?1
+		WHERE sender_session = ?2 AND sender_session != '' AND start_ms BETWEEN ?3 - ?5 AND ?3 + ?4 + ?5
+			AND service != ?6 AND duration_ms < ?4 AND start_ms + duration_ms <= ?3 + ?4 + ?5
+			AND input_tokens + output_tokens <= ?7 AND counted_in = ''`,
+		r.SpanID, r.SenderSession, r.StartMs, r.DurationMs, usageClockSlack, r.Service, r.InputTokens+r.OutputTokens)
+	return err
 }
 
 // usageDrop names one ledger row to remove: a span in the session it was ledgered under.
@@ -377,7 +448,7 @@ func (s *SQLiteStore) UsageSeries(from, to time.Time, bucketMs int64, tenants []
 	rows, err := s.db.Query(`SELECT (start_ms / ?) * ? AS bucket, service, tenant, kind, model,
 			COUNT(*), SUM(is_error), SUM(input_tokens), SUM(output_tokens), SUM(duration_ms),
 			SUM(COALESCE(cache_read_tokens, 0)), SUM(COALESCE(cache_write_tokens, 0))
-		FROM llm_calls WHERE start_ms >= ? AND start_ms < ?`+tc+`
+		FROM llm_calls WHERE counted_in = '' AND start_ms >= ? AND start_ms < ?`+tc+`
 		GROUP BY bucket, service, tenant, kind, model ORDER BY bucket`,
 		append([]any{bucketMs, bucketMs, from.UnixMilli(), to.UnixMilli()}, targs...)...)
 	if err != nil {
@@ -444,7 +515,7 @@ func (s *SQLiteStore) TopUsageSessions(from, to time.Time, limit int, tenants []
 			COALESCE(GROUP_CONCAT(DISTINCT NULLIF(kind, '')), ''), COALESCE(GROUP_CONCAT(DISTINCT NULLIF(tenant, '')), ''),
 			model, SUM(input_tokens), SUM(output_tokens), MAX(input_tokens + output_tokens), SUM(duration_ms),
 			SUM(COALESCE(cache_read_tokens, 0)), SUM(COALESCE(cache_write_tokens, 0))
-		FROM llm_calls WHERE start_ms >= ? AND start_ms < ?`+tc+`
+		FROM llm_calls WHERE counted_in = '' AND start_ms >= ? AND start_ms < ?`+tc+`
 		GROUP BY session_id, model
 		ORDER BY SUM(input_tokens + output_tokens) DESC LIMIT ?`,
 		append(append([]any{from.UnixMilli(), to.UnixMilli()}, targs...), limit)...)
@@ -503,7 +574,7 @@ func (s *SQLiteStore) TopUsageCalls(from, to time.Time, limit int, tenants []str
 	tc, targs := tenantClause(tenants)
 	rows, err := s.db.Query(`SELECT span_id, trace_id, session_id, start_ms, duration_ms, service, tenant, kind, model,
 			name, input_tokens, output_tokens, is_error
-		FROM llm_calls WHERE start_ms >= ? AND start_ms < ?`+tc+`
+		FROM llm_calls WHERE counted_in = '' AND start_ms >= ? AND start_ms < ?`+tc+`
 		ORDER BY input_tokens + output_tokens DESC LIMIT ?`,
 		append(append([]any{from.UnixMilli(), to.UnixMilli()}, targs...), limit)...)
 	if err != nil {
