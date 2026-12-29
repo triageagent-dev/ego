@@ -37,7 +37,7 @@ type tenantUsage struct {
 // UsageByTenant totals the ledger rows from since on, per tenant key.
 func (s *SQLiteStore) UsageByTenant(since time.Time) (map[string]tenantUsage, error) {
 	rows, err := s.db.Query(`SELECT tenant, COUNT(*), SUM(is_error), SUM(input_tokens), SUM(output_tokens), MAX(start_ms)
-		FROM llm_calls WHERE start_ms >= ? GROUP BY tenant`, since.UnixMilli())
+		FROM llm_calls WHERE counted_in = '' AND start_ms >= ? GROUP BY tenant`, since.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
